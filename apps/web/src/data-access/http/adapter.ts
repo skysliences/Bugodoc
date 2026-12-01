@@ -124,6 +124,7 @@ interface HttpAdapterOptions {
 
 const ACCESS_TOKEN_STORAGE_KEY = "plaindoc.auth.access-token";
 const REFRESH_TOKEN_STORAGE_KEY = "plaindoc.auth.refresh-token";
+const SESSION_REFRESH_LOCK = "plaindoc.auth.refresh";
 const JSON_RESULT_SUCCESS_CODE = 0;
 const JSON_RESULT_UNAUTHORIZED_CODE = 1001;
 const JSON_RESULT_CONFIG_VERSION_CONFLICT_CODE = 4002;
@@ -147,6 +148,29 @@ class HttpRequestError extends Error {
     this.body = body;
     this.code = code;
     this.data = data;
+  }
+}
+
+function isAuthenticationRejection(error: unknown): error is HttpRequestError {
+  return error instanceof HttpRequestError && (error.status === 401 || error.status === 403) &&
+    error.code === JSON_RESULT_UNAUTHORIZED_CODE;
+}
+
+function isMissingRefreshToken(error: HttpRequestError): boolean {
+  const data = error.data as { reason?: unknown } | null | undefined;
+  return data?.reason === "missing_refresh_token" || (!data?.reason && error.message === "缺少刷新令牌");
+}
+
+function readTokenSubject(token: string | null): string | undefined {
+  const payload = token?.split(".")[1];
+  if (!payload) return;
+
+  try {
+    // The comparison only prevents applying another user's session. Authentication remains server-side.
+    const claims = JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/"))) as { sub?: unknown };
+    return typeof claims.sub === "string" ? claims.sub : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -550,6 +574,8 @@ export function createHttpAdapter(options: HttpAdapterOptions): DataGateway {
   let accessToken: string | null = readStoredValue(ACCESS_TOKEN_STORAGE_KEY);
   let refreshToken: string | null = readStoredValue(REFRESH_TOKEN_STORAGE_KEY);
   let hasNotifiedUnauthorized = false;
+  let authGeneration = 0;
+  let pendingRefresh: { generation: number; promise: Promise<boolean> } | undefined;
 
   const notifyUnauthorized = (status: number, code?: number, message?: string) => {
     if (hasNotifiedUnauthorized) {
@@ -569,10 +595,27 @@ export function createHttpAdapter(options: HttpAdapterOptions): DataGateway {
   };
 
   const clearStoredTokens = () => {
+    // An older tab must leave another tab's recently renewed credentials intact.
+    if (readStoredValue(ACCESS_TOKEN_STORAGE_KEY) === accessToken &&
+      readStoredValue(REFRESH_TOKEN_STORAGE_KEY) === refreshToken) {
+      removeStoredValue(ACCESS_TOKEN_STORAGE_KEY);
+      removeStoredValue(REFRESH_TOKEN_STORAGE_KEY);
+    }
+    authGeneration += 1;
     accessToken = null;
     refreshToken = null;
-    removeStoredValue(ACCESS_TOKEN_STORAGE_KEY);
-    removeStoredValue(REFRESH_TOKEN_STORAGE_KEY);
+  };
+
+  const syncStoredTokens = () => {
+    const storedAccess = readStoredValue(ACCESS_TOKEN_STORAGE_KEY);
+    if (!storedAccess || storedAccess === accessToken) return;
+
+    const currentUser = readTokenSubject(accessToken ?? refreshToken);
+    if (currentUser && readTokenSubject(storedAccess) !== currentUser) return;
+
+    accessToken = storedAccess;
+    refreshToken = readStoredValue(REFRESH_TOKEN_STORAGE_KEY);
+    hasNotifiedUnauthorized = false;
   };
 
   const saveSessionTokens = (session: HttpAuthSession) => {
@@ -599,6 +642,7 @@ export function createHttpAdapter(options: HttpAdapterOptions): DataGateway {
     if (!session?.user) {
       throw new Error("服务端未返回用户信息");
     }
+    authGeneration += 1;
     saveSessionTokens(session);
     return { user: session.user, token: session.token };
   };
@@ -614,14 +658,17 @@ export function createHttpAdapter(options: HttpAdapterOptions): DataGateway {
   ): Promise<T> => {
     const skipAuth = optionsOverride?.skipAuth ?? false;
     const retryOnUnauthorized = optionsOverride?.retryOnUnauthorized ?? true;
+    if (!skipAuth) syncStoredTokens();
+    const requestAccess = accessToken;
+    const requestGeneration = authGeneration;
     const headers = new Headers(init?.headers);
     const isFormDataBody =
       typeof FormData !== "undefined" && init?.body instanceof FormData;
     if (!isFormDataBody && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
     }
-    if (!skipAuth && accessToken) {
-      headers.set("Authorization", `Bearer ${accessToken}`);
+    if (!skipAuth && requestAccess) {
+      headers.set("Authorization", `Bearer ${requestAccess}`);
     }
 
     const requestUrl = isAbsoluteUrl(path) ? path : `${options.baseUrl}${path}`;
@@ -637,22 +684,6 @@ export function createHttpAdapter(options: HttpAdapterOptions): DataGateway {
     const payload = parseResponsePayload(rawBody);
     const envelope = isJsonResultEnvelope(payload) ? payload : null;
     const resultCode = typeof envelope?.code === "number" ? envelope.code : undefined;
-
-    if (
-      response.status === 403 &&
-      resultCode === JSON_RESULT_UNAUTHORIZED_CODE &&
-      !skipAuth &&
-      retryOnUnauthorized
-    ) {
-      const refreshed = await refreshSession();
-      if (refreshed) {
-        return request<T>(path, init, {
-          skipAuth: false,
-          retryOnUnauthorized: false,
-          readSuccess: optionsOverride?.readSuccess
-        });
-      }
-    }
 
     if (
       resultCode === JSON_RESULT_CONFIG_VERSION_CONFLICT_CODE ||
@@ -671,10 +702,20 @@ export function createHttpAdapter(options: HttpAdapterOptions): DataGateway {
 
     if (!response.ok) {
       const message = extractErrorMessage(response.status, payload, rawBody);
-      if (response.status === 403 && resultCode === JSON_RESULT_UNAUTHORIZED_CODE) {
-        notifyUnauthorized(response.status, resultCode, message);
+      const error = toRequestError(response.status, message, resultCode, envelope?.data);
+      if (!skipAuth && retryOnUnauthorized && requestGeneration === authGeneration && isAuthenticationRejection(error)) {
+        const refreshed = await refreshSession(requestAccess);
+        if (requestGeneration === authGeneration) {
+          if (refreshed) {
+            return request<T>(path, init, {
+              retryOnUnauthorized: false,
+              readSuccess: optionsOverride?.readSuccess
+            });
+          }
+          notifyUnauthorized(error.status, error.code, error.message);
+        }
       }
-      throw toRequestError(response.status, message, resultCode, envelope?.data);
+      throw error;
     }
 
     if (
@@ -696,31 +737,84 @@ export function createHttpAdapter(options: HttpAdapterOptions): DataGateway {
     return payload as T;
   };
 
-  const refreshSession = async (): Promise<boolean> => {
-    try {
-      const refreshPayload = refreshToken ? JSON.stringify({ refreshToken }) : undefined;
-      const session = await request<HttpAuthSession>(
+  const inspectSession = (useStoredAccess: boolean) => request<HttpAuthSession>("/auth/me", undefined, {
+    skipAuth: !useStoredAccess,
+    retryOnUnauthorized: false
+  });
+
+  function refreshSession(previousAccess: string | null): Promise<boolean> {
+    const generation = authGeneration;
+    syncStoredTokens();
+    if (accessToken && accessToken !== previousAccess) return Promise.resolve(true);
+    if (pendingRefresh?.generation === generation) return pendingRefresh.promise;
+
+    const runRefresh = async () => {
+      if (generation !== authGeneration) return false;
+      syncStoredTokens();
+      if (accessToken && accessToken !== previousAccess) return true;
+
+      const userId = readTokenSubject(accessToken ?? refreshToken);
+      const storedSubject = readTokenSubject(readStoredValue(ACCESS_TOKEN_STORAGE_KEY));
+      if (storedSubject && userId && storedSubject !== userId) return false;
+
+      const sendRefresh = (fallbackToken?: string) => request<HttpAuthSession>(
         "/auth/refresh",
         {
           method: "POST",
-          body: refreshPayload
+          body: fallbackToken ? JSON.stringify({ refreshToken: fallbackToken }) : undefined
         },
         {
           skipAuth: true,
           retryOnUnauthorized: false
         }
       );
-      if (!session.user || !session.token) {
-        clearStoredTokens();
+
+      let session: HttpAuthSession;
+      try {
+        // The SSR entry points may have already rotated the HttpOnly cookie.
+        try {
+          session = await sendRefresh();
+        } catch (error) {
+          if (!isAuthenticationRejection(error) || !isMissingRefreshToken(error) || !refreshToken) throw error;
+          session = await sendRefresh(refreshToken);
+        }
+      } catch (error) {
+        if (!isAuthenticationRejection(error)) throw error;
+        if (generation !== authGeneration) return false;
+        syncStoredTokens();
+        if (accessToken && accessToken !== previousAccess) return true;
+
+        // A page navigation can renew cookies outside the browser's Web Lock.
+        if (error.status === 403 && userId && !isMissingRefreshToken(error)) {
+          try {
+            const current = await inspectSession(false);
+            if (generation === authGeneration && current?.user?.id === userId && current.token && current.token !== previousAccess) {
+              saveSessionTokens(current);
+              return true;
+            }
+          } catch (inspectionError) {
+            if (!isAuthenticationRejection(inspectionError)) throw inspectionError;
+          }
+        }
         return false;
       }
+
+      if (!session?.user || !session.token || !session.refreshToken) {
+        throw new Error("服务端未返回完整的续签会话");
+      }
+      if (generation !== authGeneration || (userId && session.user.id !== userId)) return false;
       saveSessionTokens(session);
       return true;
-    } catch {
-      clearStoredTokens();
-      return false;
-    }
-  };
+    };
+
+    const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
+    const rotation = locks ? Promise.resolve(locks.request(SESSION_REFRESH_LOCK, runRefresh)) : runRefresh();
+    const promise = rotation.finally(() => {
+      if (pendingRefresh?.promise === promise) pendingRefresh = undefined;
+    });
+    pendingRefresh = { generation, promise };
+    return promise;
+  }
 
   const auth: AuthGateway = {
     async getLoginOptions() {
@@ -735,31 +829,37 @@ export function createHttpAdapter(options: HttpAdapterOptions): DataGateway {
       return normalizeAuthLoginOptions(options);
     },
     async getSession() {
+      syncStoredTokens();
+      const previousAccess = accessToken;
+      const generation = authGeneration;
+      let session: HttpAuthSession;
       try {
-        const session = await request<HttpAuthSession>("/auth/me", undefined, {
-          skipAuth: true
-        });
-        if (!session.user) {
-          clearStoredTokens();
-          return { user: null };
+        try {
+          session = await inspectSession(false);
+        } catch (error) {
+          if (!isAuthenticationRejection(error) || !previousAccess || generation !== authGeneration) throw error;
+          session = await inspectSession(true);
         }
-        if (session.token || session.refreshToken) {
-          saveSessionTokens(session);
-        }
-        return {
-          user: session.user,
-          token: accessToken ?? undefined
-        };
       } catch (error) {
-        if (
-          error instanceof HttpRequestError &&
-          (error.code === JSON_RESULT_UNAUTHORIZED_CODE || error.status === 403)
-        ) {
-          clearStoredTokens();
+        if (!isAuthenticationRejection(error)) throw error;
+        if (generation !== authGeneration || !(await refreshSession(previousAccess))) {
+          if (generation === authGeneration) clearStoredTokens();
           return { user: null };
         }
-        throw error;
+        session = await inspectSession(true);
       }
+
+      if (!session?.user) throw new Error("服务端未返回用户信息");
+      if (generation !== authGeneration) return { user: null };
+      if (accessToken === previousAccess || session.token === accessToken) {
+        const storedUserId = readTokenSubject(accessToken ?? refreshToken);
+        if (storedUserId && storedUserId !== session.user.id) {
+          authGeneration += 1;
+          refreshToken = null;
+        }
+        saveSessionTokens(session);
+      }
+      return { user: session.user, token: accessToken ?? undefined };
     },
     async login(input) {
       const payload: AuthLoginInput = {

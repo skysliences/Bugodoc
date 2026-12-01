@@ -999,6 +999,8 @@ export default function App() {
   // 会话状态：登录态用户、校验中状态与提交中状态。
   const [authSession, setAuthSession] = useState<AuthSession>({ user: null });
   const [isAuthChecking, setIsAuthChecking] = useState(true);
+  const [sessionCheckError, setSessionCheckError] = useState<string | null>(null);
+  const [sessionCheckAttempt, setSessionCheckAttempt] = useState(0);
   const [isAuthSubmitting, setIsAuthSubmitting] = useState(false);
   const [authErrorMessage, setAuthErrorMessage] = useState<string | null>(null);
   const [authChallenge, setAuthChallenge] = useState<AuthCaptchaChallenge | null>(null);
@@ -1262,7 +1264,7 @@ export default function App() {
     view.focus();
   }, []);
 
-  // 全局监听会话过期事件：任意接口鉴权失败后都回到未登录态，交由路由守卫跳转登录页。
+  // 接口无法续签已失效的会话时，交由路由守卫跳转登录页。
   useEffect(() => {
     const handleUnauthorized = (event: Event) => {
       const detail = (event as CustomEvent<AuthUnauthorizedEventDetail>).detail;
@@ -1374,6 +1376,7 @@ export default function App() {
 
     const checkSession = async () => {
       setIsAuthChecking(true);
+      setSessionCheckError(null);
       setAuthErrorMessage(null);
       setAuthChallenge(null);
       try {
@@ -1390,9 +1393,7 @@ export default function App() {
           return;
         }
         console.error("[auth] 会话检查失败", error);
-        setAuthSession({ user: null });
-        setAuthChallenge(null);
-        setAuthErrorMessage(`会话检查失败：${formatError(error)}`);
+        setSessionCheckError(formatError(error));
       } finally {
         if (!cancelled) {
           setIsAuthChecking(false);
@@ -1404,7 +1405,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [dataGateway]);
+  }, [dataGateway, sessionCheckAttempt]);
 
   // 登录页策略：读取后端认证选项，决定注册入口与 provider 兜底选择能力。
   useEffect(() => {
@@ -1432,7 +1433,7 @@ export default function App() {
 
   // 登录态与路由守卫：未登录固定到 /login，已登录固定到 /editor 系列路由。
   useEffect(() => {
-    if (isAuthChecking) {
+    if (isAuthChecking || sessionCheckError !== null) {
       return;
     }
 
@@ -1483,6 +1484,7 @@ export default function App() {
     activeUser,
     authRedirectTarget,
     isAuthChecking,
+    sessionCheckError,
     isAdminRoute,
     isEditorRoute,
     location.hash,
@@ -3667,6 +3669,20 @@ export default function App() {
       setIsAuthSubmitting(false);
     }
   }, [dataGateway, setLastSavedAt]);
+
+  if (sessionCheckError !== null) {
+    return (
+      <main className="admin-auth-page">
+        <div className="flex flex-col items-center gap-3 px-4 text-center">
+          <div role="alert">
+            <h1 className="text-base font-semibold text-slate-900">暂时无法检查登录状态</h1>
+            <p className="mt-1 text-sm text-slate-600">{sessionCheckError}</p>
+          </div>
+          <Button type="button" onClick={() => setSessionCheckAttempt((attempt) => attempt + 1)}>重试</Button>
+        </div>
+      </main>
+    );
+  }
 
   if (isAdminRoute) {
     return (

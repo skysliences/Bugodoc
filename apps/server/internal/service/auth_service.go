@@ -243,6 +243,22 @@ func (s *AuthService) Me(ctx context.Context, accessToken string) (AuthSession, 
 	return AuthSession{User: authUserFromModel(user), Token: accessToken}, nil
 }
 
+// CheckSession validates the current browser session when the app starts or rejoins it.
+func (s *AuthService) CheckSession(ctx context.Context, accessToken string) (AuthSession, error) {
+	user, token, err := s.accessTokenUser(ctx, accessToken)
+	if err != nil {
+		return AuthSession{}, err
+	}
+	active, err := s.userSessionRepo.IsActive(ctx, user.UserID, token.SessionID, time.Now().UTC())
+	if err != nil {
+		return AuthSession{}, err
+	}
+	if !active {
+		return AuthSession{}, ErrUnauthorized
+	}
+	return AuthSession{User: authUserFromModel(user), Token: accessToken}, nil
+}
+
 func (s *AuthService) accessTokenUser(ctx context.Context, accessToken string) (*models.User, parsedToken, error) {
 	if s == nil || s.userRepo == nil {
 		return nil, parsedToken{}, errors.New("auth service dependencies are nil")
@@ -277,11 +293,20 @@ func (s *AuthService) accessTokenUser(ctx context.Context, accessToken string) (
 }
 
 func (s *AuthService) Logout(ctx context.Context, accessToken string) error {
+	return s.revokeSessionForToken(ctx, accessToken, authTokenTypeAccess)
+}
+
+// LogoutRefresh revokes the session represented by a browser's refresh cookie.
+func (s *AuthService) LogoutRefresh(ctx context.Context, refreshToken string) error {
+	return s.revokeSessionForToken(ctx, refreshToken, authTokenTypeRefresh)
+}
+
+func (s *AuthService) revokeSessionForToken(ctx context.Context, rawToken, tokenType string) error {
 	if s == nil || s.userSessionRepo == nil {
 		return errors.New("auth service dependencies are nil")
 	}
 
-	token, err := s.parseToken(accessToken, authTokenTypeAccess)
+	token, err := s.parseToken(rawToken, tokenType)
 	if err != nil {
 		return nil
 	}

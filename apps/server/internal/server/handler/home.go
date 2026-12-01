@@ -228,13 +228,11 @@ func buildSearchPageURL(keyword string, page int64, pageSize int) string {
 
 // Logout 处理首页导航发起的退出登录。
 func (h *homeHandler) Logout(c *gin.Context) {
-	if h != nil && h.authService != nil {
-		if rawToken, ok := optionalAccessTokenFromRequest(c); ok {
-			_ = h.authService.Logout(c.Request.Context(), rawToken)
-		}
+	var auth *service.AuthService
+	if h != nil {
+		auth = h.authService
 	}
-
-	clearSessionCookies(c)
+	logoutBrowserSession(c, auth)
 	c.Redirect(http.StatusSeeOther, "/")
 }
 
@@ -267,7 +265,9 @@ func (h *homeHandler) renderPage(c *gin.Context, explore bool) {
 		return
 	}
 
-	c.Header("Cache-Control", strings.TrimSpace(record.CacheControl))
+	if c.Writer.Header().Get("Cache-Control") == "" {
+		c.Header("Cache-Control", strings.TrimSpace(record.CacheControl))
+	}
 	appendVaryHeader(c, "Authorization")
 	appendVaryHeader(c, "Cookie")
 
@@ -338,13 +338,8 @@ func (h *homeHandler) resolveOptionalViewerIdentity(c *gin.Context) homeViewerId
 		return homeViewerIdentity{}
 	}
 
-	rawToken, ok := optionalAccessTokenFromRequest(c)
+	session, ok := resolveBrowserViewerSession(c, h.authService)
 	if !ok {
-		return homeViewerIdentity{}
-	}
-
-	session, err := h.authService.Me(c.Request.Context(), rawToken)
-	if err != nil {
 		return homeViewerIdentity{}
 	}
 

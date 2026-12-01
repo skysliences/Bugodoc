@@ -342,25 +342,26 @@ func newRouter(
 	})
 	// sitemap.xml
 	router.GET("/sitemap.xml", sitemapHandler.Sitemap)
+	renewBrowserSession := handler.RenewBrowserNavigationSession(authService, cfg.JWT)
 	// 首页：服务端渲染（SEO 主入口）。
-	router.GET("/", homeHandler.Home)
+	router.GET("/", renewBrowserSession, homeHandler.Home)
 	router.GET("/api-docs", homeHandler.APIDocs)
 	router.POST("/spaces", homeHandler.CreateSpace)
 	router.GET("/space-covers/:spaceId", accessHandler.GetSpaceTitleCover)
 	// 分类探索页：服务端渲染分类导航与分类空间列表。
-	router.GET("/explore/:categoryId", homeHandler.Explore)
+	router.GET("/explore/:categoryId", renewBrowserSession, homeHandler.Explore)
 	// 首页全文检索落地页：显示可见文档检索结果。
-	router.GET("/search", homeHandler.Search)
+	router.GET("/search", renewBrowserSession, homeHandler.Search)
 	// 文档单页分享：支持公开/密码分享访问。
-	router.GET("/s/:spaceId/:docKey", documentSharePageHandler.Page)
+	router.GET("/s/:spaceId/:docKey", renewBrowserSession, documentSharePageHandler.Page)
 	// 分享密码校验接口：验证成功后写入免密 Cookie。
 	router.POST("/s/:spaceId/:docKey/verify", documentSharePageHandler.Verify)
 	router.POST("/s/:spaceId/:docKey/unlock", documentSharePageHandler.UnlockDocument)
 	// 空间阅读入口：自动跳转到首篇可读文档。
-	router.GET("/r/:spaceId", readerPageHandler.Space)
+	router.GET("/r/:spaceId", renewBrowserSession, readerPageHandler.Space)
 	// 文档阅读页：优先走 SSR worker 渲染，失败时降级 HTML 壳页。
-	router.GET("/r/:spaceId/:docId", readerPageHandler.Page)
-	router.GET("/r/:spaceId/:docId/unlock", readerPageHandler.OpenImportedOriginal)
+	router.GET("/r/:spaceId/:docId", renewBrowserSession, readerPageHandler.Page)
+	router.GET("/r/:spaceId/:docId/unlock", renewBrowserSession, readerPageHandler.OpenImportedOriginal)
 	router.POST("/r/:spaceId/:docId/unlock", readerPageHandler.UnlockDocument)
 	// 文档附件预览页：页面内部按 purpose=preview 动态获取可访问链接。
 	router.GET("/preview/docs/:docId/attachments/:attachmentId", documentPasswordHandler.RequireUnlocked, workspaceHandler.DocumentAttachmentPreviewPage)

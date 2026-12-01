@@ -240,13 +240,14 @@
 说明：
 
 1. 登录支持 `identifier + provider`，兼容旧 `email`。
-2. refresh token 使用服务端会话状态，支持旋转后旧 token 失效。
+2. refresh token 使用服务端会话状态。每次续签轮换会话，已轮换的刷新令牌不能再次使用。浏览器可用 HttpOnly 刷新 Cookie 请求 `/api/auth/refresh`，已有显式令牌调用仍可通过请求头、JSON 或 Bearer 发送。缺少刷新凭据时返回 `data.reason = "missing_refresh_token"`。
 3. 注册和密码登录的第一步返回 `mfa` 挑战。通过 `/api/auth/mfa/verify` 提交 `challengeToken` 和六位动态码后才签发会话。注册在完成绑定时创建账号。已有账号、后台创建的账号和 LDAP 账号在首次通过密码认证且未绑定时进入设置流程。
 4. TOTP 密钥和待验证挑战加密保存在数据库中，迁移 0039 和 0040 覆盖 SQLite、MySQL 和 PostgreSQL。部署实例使用同一 `JWT_SECRET` 解密已绑定的密钥。同一个账号在挑战有效期内共享动态码失败次数，已使用的时间步不能重放。会话携带二次验证标记，升级后已有会话需重新登录。
 5. 平台管理员用 `PUT /api/admin/users/:userId/login-ips` 保存账号的 `ipAddresses`，请求需要绑定到该用户的 `user.update_login_ips` 一次性 operation token，更新会写入审计。白名单支持多个独立 IPv4 或 IPv6 地址，空数组表示不限制。
 6. 登录、二次验证、刷新会话和识别已登录身份时按请求来源 IP 校验白名单。经过反向代理的部署通过 `GIN_TRUSTED_PROXIES` 配置受信代理范围，由代理通过 `X-Forwarded-For` 或 `X-Real-IP` 转发真实客户端地址。
 7. 平台管理员用 `POST /api/admin/users/:userId/reset-mfa` 重置指定账号的 Google Authenticator 绑定。请求需要绑定到该用户的 `user.reset_mfa` 一次性 operation token，重置会写入审计。重置会吊销原有会话，使待验证挑战失效并删除已绑定的 Passkey。账号下次通过密码认证后需要重新绑定 Google Authenticator，登录 IP 白名单继续生效。
 8. 迁移 0041 为用户增加二次验证版本。重置绑定时递增版本，使该账号此前签发的登录令牌在重新绑定后仍然失效。SQLite、MySQL 和 PostgreSQL 的迁移脚本都提供该字段。
+9. 首页、分类、搜索、阅读和分享页的浏览器导航在访问 Cookie 失效后可使用有效刷新 Cookie 续签。携带会话 Cookie 的响应禁止共享缓存。预取、显式 Bearer 和普通 API GET 保留原有处理方式。`/api/auth/me` 检查当前会话记录。网页和 API 退出都会尝试吊销本次请求携带的会话凭据，即使访问 Cookie 已过期。
 
 #### Passkey 接口
 

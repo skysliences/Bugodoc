@@ -790,13 +790,8 @@ func (h *readerPageHandler) resolveOptionalViewerIdentity(c *gin.Context) reader
 		return readerPageViewerIdentity{}
 	}
 
-	rawToken, ok := optionalAccessTokenFromRequest(c)
+	session, ok := resolveBrowserViewerSession(c, h.authService)
 	if !ok {
-		return readerPageViewerIdentity{}
-	}
-
-	session, err := h.authService.Me(c.Request.Context(), rawToken)
-	if err != nil {
 		return readerPageViewerIdentity{}
 	}
 	userID := strings.TrimSpace(session.User.ID)

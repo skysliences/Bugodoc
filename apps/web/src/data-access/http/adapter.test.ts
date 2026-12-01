@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AUTH_UNAUTHORIZED_EVENT } from "../auth-events";
 import type { AdminSpaceTransferEvent } from "../types";
 import { createHttpAdapter } from "./adapter";
 
@@ -38,6 +39,188 @@ describe("createHttpAdapter two-step authentication", () => {
     );
     expect(window.localStorage.getItem("plaindoc.auth.access-token")).toBe("verified-token");
     expect(window.localStorage.getItem("plaindoc.auth.refresh-token")).toBe("verified-refresh");
+  });
+});
+
+describe("createHttpAdapter session renewal", () => {
+  const baseUrl = "https://api.example.test/api";
+  const accessKey = "plaindoc.auth.access-token";
+  const refreshKey = "plaindoc.auth.refresh-token";
+  const user = { id: "user-id", email: "reader@example.test", name: "文档用户" };
+  const renewed = { user, token: "renewed-access", refreshToken: "renewed-refresh" };
+
+  const reply = (data: unknown) => new Response(JSON.stringify({ code: 0, data }));
+  const rejected = (message = "访问令牌无效", data: unknown = null, status = 403) =>
+    new Response(JSON.stringify({ code: 1001, message, data }), { status });
+  const storeCredentials = () => {
+    window.localStorage.setItem(accessKey, "old-access");
+    window.localStorage.setItem(refreshKey, "old-refresh");
+  };
+
+  afterEach(() => {
+    window.localStorage.removeItem(accessKey);
+    window.localStorage.removeItem(refreshKey);
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("renews the session from the refresh cookie after reloading with an expired access token", async () => {
+    storeCredentials();
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(rejected("访问令牌无效", null, 401))
+      .mockResolvedValueOnce(rejected())
+      .mockResolvedValueOnce(reply(renewed))
+      .mockResolvedValueOnce(reply({ user, token: renewed.token }));
+    const gateway = createHttpAdapter({ baseUrl });
+
+    await expect(gateway.auth.getSession()).resolves.toEqual({ user, token: renewed.token });
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      `${baseUrl}/auth/me`, `${baseUrl}/auth/me`, `${baseUrl}/auth/refresh`, `${baseUrl}/auth/me`
+    ]);
+    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).has("Authorization")).toBe(false);
+    expect(new Headers(fetchMock.mock.calls[1]?.[1]?.headers).get("Authorization")).toBe("Bearer old-access");
+    expect(fetchMock.mock.calls[2]?.[1]).toMatchObject({ method: "POST", credentials: "include", body: undefined });
+    expect(new Headers(fetchMock.mock.calls[2]?.[1]?.headers).has("Authorization")).toBe(false);
+    expect(new Headers(fetchMock.mock.calls[3]?.[1]?.headers).get("Authorization")).toBe("Bearer renewed-access");
+    expect(window.localStorage.getItem(refreshKey)).toBe(renewed.refreshToken);
+  });
+
+  it("trusts the valid cookie before sending a stored access token at startup", async () => {
+    storeCredentials();
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(reply({ user, token: renewed.token }));
+    const gateway = createHttpAdapter({ baseUrl });
+
+    await expect(gateway.auth.getSession()).resolves.toEqual({ user, token: renewed.token });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).has("Authorization")).toBe(false);
+  });
+
+  it.each([
+    { reason: "missing_refresh_token" },
+    null
+  ])("uses the stored refresh token only when the cookie is missing (%j)", async (data) => {
+    storeCredentials();
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(rejected())
+      .mockResolvedValueOnce(rejected(data ? "尚未提供刷新令牌" : "缺少刷新令牌", data))
+      .mockResolvedValueOnce(reply(renewed))
+      .mockResolvedValueOnce(reply([]));
+    const gateway = createHttpAdapter({ baseUrl });
+
+    await expect(gateway.workspace.getTree("space-id")).resolves.toEqual([]);
+    expect(fetchMock.mock.calls[1]?.[1]?.body).toBeUndefined();
+    expect(fetchMock.mock.calls[2]?.[1]?.body).toBe(JSON.stringify({ refreshToken: "old-refresh" }));
+  });
+
+  it("shares one refresh across concurrent requests from one adapter", async () => {
+    storeCredentials();
+    let refreshCount = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (String(input).endsWith("/auth/refresh")) {
+        refreshCount += 1;
+        return refreshCount === 1 ? reply(renewed) : rejected("刷新令牌无效");
+      }
+      return new Headers(init?.headers).get("Authorization") === "Bearer renewed-access" ? reply([]) : rejected();
+    });
+    const gateway = createHttpAdapter({ baseUrl });
+
+    await expect(Promise.all([gateway.workspace.getTree("one"), gateway.workspace.getTree("two")]))
+      .resolves.toEqual([[], []]);
+    expect(refreshCount).toBe(1);
+  });
+
+  it("adopts a rotation from another adapter that held the browser lock first", async () => {
+    storeCredentials();
+    let queue: Promise<unknown> = Promise.resolve();
+    const requestLock = vi.fn((_name: string, run: () => Promise<boolean>) => {
+      const task = queue.then(run);
+      queue = task.catch(() => undefined);
+      return task;
+    });
+    vi.stubGlobal("navigator", { locks: { request: requestLock } });
+
+    let refreshCount = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (String(input).endsWith("/auth/refresh")) {
+        refreshCount += 1;
+        return refreshCount === 1 ? reply(renewed) : rejected("刷新令牌无效");
+      }
+      return new Headers(init?.headers).get("Authorization") === "Bearer renewed-access" ? reply([]) : rejected();
+    });
+    const first = createHttpAdapter({ baseUrl });
+    const second = createHttpAdapter({ baseUrl });
+
+    await expect(Promise.all([first.workspace.getTree("one"), second.workspace.getTree("two")]))
+      .resolves.toEqual([[], []]);
+    expect(requestLock).toHaveBeenCalledTimes(2);
+    expect(refreshCount).toBe(1);
+  });
+
+  it.each(["network", "server"])("keeps the session after a transient %s refresh failure", async (cause) => {
+    storeCredentials();
+    const dispatch = vi.spyOn(window, "dispatchEvent");
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(rejected());
+    if (cause === "network") {
+      fetchMock.mockRejectedValueOnce(new TypeError("网络暂不可用"));
+    } else {
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ code: 9002, message: "服务暂不可用" }), { status: 503 }));
+    }
+    const gateway = createHttpAdapter({ baseUrl });
+
+    await expect(gateway.workspace.getTree("space-id")).rejects.toThrow("暂不可用");
+    expect(window.localStorage.getItem(accessKey)).toBe("old-access");
+    expect(window.localStorage.getItem(refreshKey)).toBe("old-refresh");
+    expect(dispatch.mock.calls.some(([event]) => event.type === AUTH_UNAUTHORIZED_EVENT)).toBe(false);
+  });
+
+  it("clears the session when the server rejects an invalid refresh token", async () => {
+    storeCredentials();
+    const dispatch = vi.spyOn(window, "dispatchEvent");
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(rejected())
+      .mockResolvedValueOnce(rejected("刷新令牌无效"));
+    const gateway = createHttpAdapter({ baseUrl });
+
+    await expect(gateway.workspace.getTree("space-id")).rejects.toThrow("访问令牌无效");
+    expect(window.localStorage.getItem(accessKey)).toBeNull();
+    expect(window.localStorage.getItem(refreshKey)).toBeNull();
+    expect(dispatch.mock.calls.filter(([event]) => event.type === AUTH_UNAUTHORIZED_EVENT)).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses a newer cookie for the same user when a page navigation won the refresh race", async () => {
+    const oldAccess = `header.${btoa(JSON.stringify({ sub: user.id }))}.signature`;
+    window.localStorage.setItem(accessKey, oldAccess);
+    window.localStorage.setItem(refreshKey, "old-refresh");
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(rejected())
+      .mockResolvedValueOnce(rejected("刷新令牌无效"))
+      .mockResolvedValueOnce(reply({ user, token: renewed.token }))
+      .mockResolvedValueOnce(reply([]));
+    const gateway = createHttpAdapter({ baseUrl });
+
+    await expect(gateway.workspace.getTree("space-id")).resolves.toEqual([]);
+    expect(fetchMock.mock.calls[2]?.[0]).toBe(`${baseUrl}/auth/me`);
+    expect(new Headers(fetchMock.mock.calls[2]?.[1]?.headers).has("Authorization")).toBe(false);
+    expect(new Headers(fetchMock.mock.calls[3]?.[1]?.headers).get("Authorization")).toBe("Bearer renewed-access");
+  });
+
+  it("leaves another account's credentials intact when an older request expires", async () => {
+    const tokenFor = (subject: string) => `header.${btoa(JSON.stringify({ sub: subject }))}.signature`;
+    window.localStorage.setItem(accessKey, tokenFor(user.id));
+    window.localStorage.setItem(refreshKey, "old-refresh");
+    const gateway = createHttpAdapter({ baseUrl });
+    const nextAccess = tokenFor("different-user");
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
+      window.localStorage.setItem(accessKey, nextAccess);
+      window.localStorage.setItem(refreshKey, "different-refresh");
+      return rejected();
+    });
+
+    await expect(gateway.workspace.getTree("space-id")).rejects.toThrow("访问令牌无效");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(window.localStorage.getItem(accessKey)).toBe(nextAccess);
+    expect(window.localStorage.getItem(refreshKey)).toBe("different-refresh");
   });
 });
 

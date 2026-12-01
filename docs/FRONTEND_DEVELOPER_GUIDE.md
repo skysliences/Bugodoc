@@ -210,8 +210,8 @@ ONLYOFFICE 相关字段约束：
 关键规则：
 
 1. `request()` 统一组装 headers、鉴权、`credentials`、`JsonResult` 解析。
-2. 若 `403 + code=1001`，会尝试 `refreshSession()`，成功后自动重放一次原请求。
-3. 仍未恢复会话时，派发 `AUTH_UNAUTHORIZED_EVENT` 并清理本地 token。
+2. 会话检查优先读取登录 Cookie。访问令牌失效时，页面启动和普通鉴权请求都会尝试续签，使用 HttpOnly 刷新 Cookie，缺少 Cookie 时兼容本地保存的刷新令牌。续签后普通请求自动重试一次。
+3. 同页并发续签共用一个请求。支持 Web Locks 的浏览器在同源标签页间协调轮换。明确收到会话失效后，才派发 `AUTH_UNAUTHORIZED_EVENT` 并清理相应本地令牌。网络或服务暂时异常保留会话，启动检查失败可在当前页面重试。
 4. 若 `code=4002/4010` 或 HTTP `409` 且有 `latestDocument`，抛 `ConflictError`。
 5. `response.ok` 但 `JsonResult.code != 0` 同样视为业务失败。
 
@@ -220,7 +220,7 @@ ONLYOFFICE 相关字段约束：
 ### 6.3 认证失效事件链路
 
 1. 事件定义：`apps/web/src/data-access/auth-events.ts`（`plaindoc.auth.unauthorized`）。
-2. 事件触发：`adapter.ts` 在未授权场景派发。
+2. 事件触发：`adapter.ts` 在受保护请求的续签确认失败后派发。
 3. 事件消费：`apps/web/src/App.tsx` 监听后执行登录态清理与跳转。
 
 ### 6.4 管理后台高风险写操作令牌

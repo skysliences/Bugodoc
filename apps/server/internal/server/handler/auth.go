@@ -566,6 +566,7 @@ func (h *authHandler) RefreshCaptcha(c *gin.Context) {
 
 // Refresh 使用 refresh token 换发新 token。
 func (h *authHandler) Refresh(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	if h == nil || h.authService == nil {
 		response.InternalError(c)
 		return
@@ -579,7 +580,7 @@ func (h *authHandler) Refresh(c *gin.Context) {
 		}
 	}
 	if refreshToken == "" {
-		tokenFromHeader, ok := bearerTokenFromRequest(c)
+		tokenFromHeader, ok := bearerTokenFromHeader(c)
 		if ok {
 			refreshToken = tokenFromHeader
 		}
@@ -591,7 +592,12 @@ func (h *authHandler) Refresh(c *gin.Context) {
 		}
 	}
 	if refreshToken == "" {
-		response.AuthErrRefreshTokenRequired.Write(c)
+		c.AbortWithStatusJSON(http.StatusForbidden, response.JsonResult[map[string]string]{
+			Code:      response.ResolveErrorCode(response.AuthErrRefreshTokenRequired.Code),
+			Message:   response.AuthErrRefreshTokenRequired.Message,
+			RequestID: response.RequestIDFromContext(c),
+			Data:      map[string]string{"reason": "missing_refresh_token"},
+		})
 		return
 	}
 
@@ -624,6 +630,7 @@ func (h *authHandler) Refresh(c *gin.Context) {
 
 // Me 返回当前登录用户信息。
 func (h *authHandler) Me(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	if h == nil || h.authService == nil {
 		response.InternalError(c)
 		return
@@ -635,7 +642,7 @@ func (h *authHandler) Me(c *gin.Context) {
 		return
 	}
 
-	session, err := h.authService.Me(c.Request.Context(), accessToken)
+	session, err := h.authService.CheckSession(c.Request.Context(), accessToken)
 	if err != nil {
 		if errors.Is(err, service.ErrLoginIPDenied) {
 			clearSessionCookies(c)
@@ -662,18 +669,25 @@ func (h *authHandler) Me(c *gin.Context) {
 
 // Logout 退出当前会话：有 token 时尽力吊销会话，无 token 时返回统一成功体。
 func (h *authHandler) Logout(c *gin.Context) {
-	if h == nil || h.authService == nil {
-		clearSessionCookies(c)
-		response.JSON(c, http.StatusOK, struct{}{})
-		return
+	var authService *service.AuthService
+	if h != nil {
+		authService = h.authService
 	}
+	logoutBrowserSession(c, authService)
+	response.JSON(c, http.StatusOK, struct{}{})
+}
 
-	accessToken, ok := bearerTokenFromRequest(c)
-	if ok {
-		_ = h.authService.Logout(c.Request.Context(), accessToken)
+func logoutBrowserSession(c *gin.Context, authService *service.AuthService) {
+	if authService != nil {
+		ctx := c.Request.Context()
+		if token, ok := refreshTokenFromCookie(c); ok {
+			_ = authService.LogoutRefresh(ctx, token)
+		}
+		if token, ok := bearerTokenFromRequest(c); ok {
+			_ = authService.Logout(ctx, token)
+		}
 	}
 	clearSessionCookies(c)
-	response.JSON(c, http.StatusOK, struct{}{})
 }
 
 // RequestPasswordReset 接收邮箱并发送密码重置邮件（防枚举：不存在邮箱同样返回成功）。
@@ -894,18 +908,7 @@ func (h *authHandler) writeSessionCookies(c *gin.Context, accessToken string, re
 	if c == nil {
 		return
 	}
-	c.SetSameSite(http.SameSiteLaxMode)
-	secure := requestUsesHTTPS(c)
-	accessTokenMaxAge := int(h.accessTokenTTL.Seconds())
-	refreshTokenMaxAge := int(h.refreshTokenTTL.Seconds())
-	if accessTokenMaxAge < 0 {
-		accessTokenMaxAge = 0
-	}
-	if refreshTokenMaxAge < 0 {
-		refreshTokenMaxAge = 0
-	}
-	c.SetCookie(accessTokenCookieName, accessToken, accessTokenMaxAge, "/", "", secure, true)
-	c.SetCookie(refreshTokenCookieName, refreshToken, refreshTokenMaxAge, "/", "", secure, true)
+	writeBrowserSessionCookies(c, accessToken, refreshToken, h.accessTokenTTL, h.refreshTokenTTL)
 }
 
 func clearSessionCookies(c *gin.Context) {

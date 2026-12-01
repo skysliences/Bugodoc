@@ -34,6 +34,7 @@ const (
 	CodeAuthPasskeyAlreadyExists   = "AUTH_PASSKEY_ALREADY_EXISTS"
 	CodeAuthPasskeyNotFound        = "AUTH_PASSKEY_NOT_FOUND"
 	CodeAuthPasskeyBusy            = "AUTH_PASSKEY_BUSY"
+	CodeDocumentAPIKeyNotFound     = "DOCUMENT_API_KEY_NOT_FOUND"
 
 	// 2000 段：请求参数与输入校验。
 	CodeInvalidRequest            = "INVALID_REQUEST"
@@ -171,6 +172,7 @@ var errorCodeRegistry = map[string]int{
 	CodeAuthPasskeyAlreadyExists:   1025,
 	CodeAuthPasskeyNotFound:        1026,
 	CodeAuthPasskeyBusy:            1027,
+	CodeDocumentAPIKeyNotFound:     1028,
 	CodeAuthMFACodeInvalid:         1019,
 	CodeLoginIPDenied:              1020,
 

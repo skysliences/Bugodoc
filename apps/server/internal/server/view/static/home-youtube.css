@@ -372,6 +372,38 @@ pre {
   background: #efefef;
 }
 
+.yt-api-docs-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  color: var(--yt-text-muted);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.yt-api-docs-link:hover {
+  color: var(--yt-text);
+  background: var(--yt-chip);
+}
+
+.yt-api-docs-sidebar-link {
+  display: none;
+}
+
+@media (max-width: 460px) {
+  .yt-api-docs-link {
+    display: none;
+  }
+
+  .yt-sidebar .yt-api-docs-sidebar-link {
+    display: flex;
+  }
+}
+
 .yt-shell {
   max-width: var(--yt-shell-max);
   padding-inline: var(--yt-page-padding);

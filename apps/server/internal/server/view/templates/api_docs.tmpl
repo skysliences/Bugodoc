@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>API 文档 · Bugodoc</title>
+  <meta name="description" content="使用 Bugodoc API 查询空间、创建和编辑文档、管理源文件、附件及历史版本。查看授权、请求参数、错误说明和 curl 示例。">
+  <link rel="canonical" href="/api-docs">
+  <link rel="icon" type="image/png" href="/assets/favicon-ico.png?v=bugo">
+  <link rel="stylesheet" href="/assets/font-google-sans-code.css?v=20260224">
+  <link rel="stylesheet" href="/assets/api-docs.css">
+  <script src="/assets/api-docs.js" defer></script>
+</head>
+<body class="api-docs-page">
+  <a class="api-docs-skip-link" href="#api-docs-main">跳到正文</a>
+  <header class="api-docs-header">
+    <div class="api-docs-header-inner">
+      <a class="api-docs-brand" href="/" aria-label="Bugodoc 首页">
+        <img src="/assets/favicon.png?v=bugo" alt="Bugodoc">
+      </a>
+      <span class="api-docs-header-title">API 文档</span>
+      <a class="api-docs-account api-docs-button" href="{{ .KeyManagementURL }}">管理 API 密钥</a>
+    </div>
+  </header>
+
+  <div class="api-docs-layout">
+    <aside class="api-docs-sidebar">
+      <nav class="api-docs-nav" aria-label="API 文档目录">
+        <a href="#quickstart">快速开始</a>
+        <a href="#authentication">认证与权限</a>
+        <a href="#reference">接口参考</a>
+        {{ range .Groups }}
+        <a href="#{{ .ID }}">{{ .Title }}</a>
+        {{ end }}
+        <a href="#errors">响应与错误</a>
+      </nav>
+    </aside>
+
+    <main id="api-docs-main" class="api-docs-main" tabindex="-1">
+      <header class="api-docs-hero">
+        <div class="api-docs-hero-copy">
+          <h1>文档 API v1</h1>
+          <p class="api-docs-lead">通过 API 查询和搜索文档、更新 Markdown 正文、同步源文件，以及管理目录、附件和历史版本。</p>
+          <div class="api-docs-hero-actions">
+            <a class="api-docs-button api-docs-button-primary" href="#quickstart">快速开始</a>
+            <a class="api-docs-button" href="#reference">查看接口</a>
+          </div>
+        </div>
+        <div class="api-docs-terminal api-docs-code-block">
+          <div class="api-docs-code-bar">
+            <span>列出可访问的空间</span>
+            <button class="api-docs-copy-button" type="button" data-api-copy="quick-curl" data-api-enhanced hidden>复制</button>
+          </div>
+          <pre><code id="quick-curl">{{ .QuickStart }}</code></pre>
+          <span class="api-docs-sr-only" aria-live="polite" data-api-copy-status></span>
+        </div>
+      </header>
+
+      <section id="quickstart" class="api-docs-section" aria-labelledby="quickstart-heading">
+        <h2 id="quickstart-heading">快速开始</h2>
+        <div class="api-docs-card-grid">
+          <article class="api-docs-card">
+            <h3>创建密钥</h3>
+            <p>登录后打开「个人设置 → API 密钥」。首次调用可选择「读取和搜索」，并把新密钥保存到 <code>BUGODOC_API_KEY</code>。</p>
+          </article>
+          <article class="api-docs-card">
+            <h3>发送请求</h3>
+            <p>把站点地址设为 <code>BUGODOC_URL</code>，如 <code>https://docs.example.com</code>。请求路径使用 <code>/api/v1</code> 前缀。</p>
+          </article>
+          <article class="api-docs-card">
+            <h3>获取文档 ID</h3>
+            <p>先列出空间，再读取对应目录。目录的 <code>id</code> 是节点 ID，<code>documentId</code> 用于文档接口。</p>
+          </article>
+        </div>
+        <p class="api-docs-note">编辑正文时传入 <code>baseVersion</code>，替换源文件时传入 <code>baseContentVersion</code>。从文档详情或上次成功响应取得版本。遇到 <code>409</code> 时，检查当前版本后再写入。</p>
+      </section>
+
+      <section id="authentication" class="api-docs-section" aria-labelledby="authentication-heading">
+        <h2 id="authentication-heading">认证与权限</h2>
+        <p>使用 <code>Authorization: Bearer &lt;API 密钥&gt;</code>。每次调用都会检查账号状态、登录 IP 白名单、密钥权限和用户当前的空间及文档权限。完整密钥在创建时显示一次。</p>
+        <div class="api-docs-table-wrap" role="region" aria-label="密钥权限表" tabindex="0">
+          <table>
+            <thead><tr><th scope="col">密钥权限</th><th scope="col">适用操作</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>documents:read</code></th><td>列出空间和目录，搜索文档，读取文档、模板、附件及历史版本。</td></tr>
+              <tr><th scope="row"><code>documents:create</code></th><td>新建 Markdown。新建空白 Word 或 Excel 还需文件权限。</td></tr>
+              <tr><th scope="row"><code>documents:update</code></th><td>覆盖、追加和恢复 Markdown 或纯文本正文。</td></tr>
+              <tr><th scope="row"><code>documents:manage</code></th><td>创建目录，改名、移动、排序、删除节点，更改阅读标识。</td></tr>
+              <tr><th scope="row"><code>documents:files</code></th><td>导入、替换和恢复源文件，上传和删除附件。</td></tr>
+              <tr><th scope="row"><code>documents:export</code></th><td>下载文档、历史版本和附件。</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="api-docs-note">获取正文需要文档的复制权限，下载需要导出权限。访问加锁内容时按接口要求传 <code>X-Document-Password</code>。覆盖和追加正文也可使用 JSON 字段 <code>documentPassword</code>。</p>
+      </section>
+
+      <section id="reference" class="api-docs-section" aria-labelledby="reference-heading">
+        <h2 id="reference-heading">接口参考</h2>
+        <div class="api-docs-toolbar" data-api-enhanced hidden>
+          <label for="api-endpoint-filter">筛选接口</label>
+          <input id="api-endpoint-filter" type="search" data-api-filter placeholder="搜索路由、方法或参数" autocomplete="off">
+          <span data-api-count aria-live="polite"></span>
+        </div>
+        <p class="api-docs-note" data-api-empty hidden>没有找到匹配的接口。试试方法、路径或更短的关键词。</p>
+        {{ range .Groups }}
+        <section id="{{ .ID }}" class="api-docs-endpoint-group" data-api-group aria-labelledby="{{ .ID }}-heading">
+          <h3 id="{{ .ID }}-heading">{{ .Title }}</h3>
+          {{ if .Description }}<p>{{ .Description }}</p>{{ end }}
+          {{ range .Endpoints }}
+          <details id="{{ .ID }}" class="api-docs-endpoint" data-api-endpoint data-method="{{ .Method }}" data-api-search="{{ .Method }} {{ .Path }} {{ .Title }} {{ .Description }} {{ .Scope }}{{ range .Params }} {{ .Name }}{{ end }}">
+            <summary class="api-docs-endpoint-summary">
+              <span class="api-docs-method" data-method="{{ .Method }}">{{ .Method }}</span>
+              <code class="api-docs-path">{{ .Path }}</code>
+              <span class="api-docs-endpoint-title">{{ .Title }}</span>
+            </summary>
+            <div class="api-docs-endpoint-body">
+              <p>{{ .Description }}</p>
+              <div class="api-docs-endpoint-meta">
+                <span>权限 <code>{{ .Scope }}</code></span>
+                <span>成功状态 <code>{{ .Status }}</code></span>
+                <a href="#{{ .ID }}" aria-label="链接到{{ .Title }}">链接到此接口</a>
+              </div>
+              {{ if .Params }}
+              <div class="api-docs-table-wrap" role="region" aria-label="{{ .Title }}的请求参数" tabindex="0">
+                <table>
+                  <thead><tr><th scope="col">参数</th><th scope="col">位置</th><th scope="col">类型</th><th scope="col">说明</th></tr></thead>
+                  <tbody>
+                    {{ range .Params }}
+                    <tr>
+                      <th scope="row"><code>{{ .Name }}</code>{{ if .Required }} <span class="api-docs-required">必填</span>{{ end }}</th>
+                      <td>{{ .Location }}</td>
+                      <td><code>{{ .Type }}</code></td>
+                      <td>{{ .Description }}</td>
+                    </tr>
+                    {{ end }}
+                  </tbody>
+                </table>
+              </div>
+              {{ end }}
+              <h4>成功响应</h4>
+              <p>{{ .Response }}</p>
+              {{ if .Example }}
+              <div class="api-docs-code-block">
+                <div class="api-docs-code-bar">
+                  <span>curl 示例</span>
+                  <button class="api-docs-copy-button" type="button" data-api-copy="{{ .ID }}-curl" data-api-enhanced hidden>复制</button>
+                </div>
+                <pre><code id="{{ .ID }}-curl">{{ .Example }}</code></pre>
+                <span class="api-docs-sr-only" aria-live="polite" data-api-copy-status></span>
+              </div>
+              {{ end }}
+            </div>
+          </details>
+          {{ end }}
+        </section>
+        {{ end }}
+      </section>
+
+      <section id="errors" class="api-docs-section" aria-labelledby="errors-heading">
+        <h2 id="errors-heading">响应与错误</h2>
+        <p>JSON 响应包含 <code>code</code>、<code>message</code>、<code>requestId</code> 和 <code>data</code>。成功时 <code>code</code> 为 <code>0</code>。JSON 请求体最大 8 MiB，文件上传使用 <code>multipart/form-data</code>。</p>
+        <div class="api-docs-table-wrap" role="region" aria-label="HTTP 状态码说明" tabindex="0">
+          <table>
+            <thead><tr><th scope="col">HTTP 状态</th><th scope="col">处理方式</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>400</code></th><td>检查请求参数、格式以及文档密码。</td></tr>
+              <tr><th scope="row"><code>401</code></th><td>检查密钥是否有效、是否已撤销。</td></tr>
+              <tr><th scope="row"><code>403</code></th><td>检查密钥权限、资源权限、登录 IP 限制或文档密码。</td></tr>
+              <tr><th scope="row"><code>404</code></th><td>确认资源 ID 正确且资源存在。</td></tr>
+              <tr><th scope="row"><code>409</code></th><td>正文或源文件写入冲突时，可在 <code>data.currentVersion</code> 或 <code>data.currentContentVersion</code> 中查看当前版本。目录和阅读标识冲突请查看 <code>message</code>。</td></tr>
+              <tr><th scope="row"><code>413</code></th><td>请求体或上传文件超出接口限制。</td></tr>
+              <tr><th scope="row"><code>415</code></th><td>检查 <code>Content-Type</code>。</td></tr>
+              <tr><th scope="row"><code>429</code></th><td>密码尝试次数超限，按 <code>Retry-After</code> 等待后重试。</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="api-docs-note">本地下载直接返回文件。若响应中含 <code>data.downloadUrl</code>，请对该地址单独发送请求，省略 Bugodoc 密钥和文档密码请求头。</p>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

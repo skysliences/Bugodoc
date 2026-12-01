@@ -849,7 +849,7 @@ func normalizeEmail(value string) string {
 	return strings.ToLower(strings.TrimSpace(value))
 }
 
-func bearerTokenFromRequest(c *gin.Context) (string, bool) {
+func bearerTokenFromHeader(c *gin.Context) (string, bool) {
 	rawAuthorization := strings.TrimSpace(c.GetHeader("Authorization"))
 	if rawAuthorization != "" {
 		parts := strings.SplitN(rawAuthorization, " ", 2)
@@ -860,7 +860,13 @@ func bearerTokenFromRequest(c *gin.Context) (string, bool) {
 			}
 		}
 	}
+	return "", false
+}
 
+func bearerTokenFromRequest(c *gin.Context) (string, bool) {
+	if token, ok := bearerTokenFromHeader(c); ok {
+		return token, true
+	}
 	tokenFromCookie, err := c.Cookie(accessTokenCookieName)
 	if err != nil {
 		return "", false

@@ -163,35 +163,37 @@ func (h *workspaceHandler) ImportDocuments(c *gin.Context) {
 		return
 	}
 
-	spaceID := strings.TrimSpace(c.Param("spaceId"))
-	if spaceID == "" {
-		response.WorkspaceErrSpaceIDRequired.Write(c)
+	spaceID, spaceAccess := h.requireNodeCreateAccess(c, actorUserID)
+	if spaceAccess == nil {
 		return
 	}
 
-	spaceAccess, err := h.ensureSpaceWritable(c.Request.Context(), spaceID, actorUserID)
-	if err != nil {
-		switch {
-		case errors.Is(err, service.ErrSpaceNotFound):
-			response.WorkspaceErrSpaceNotFound.Write(c)
-		case errors.Is(err, service.ErrSpaceAccessDenied):
-			response.WorkspaceErrInsufficientSpacePermission.Write(c)
-		default:
-			response.InternalError(c)
-		}
-		return
-	}
-
+	isDocumentAPI := documentAPIActorID(c) != ""
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, workspaceImportMaxZipExpandedBytes+int64(workspaceImportMultipartMemory))
 	if err := c.Request.ParseMultipartForm(workspaceImportMultipartMemory); err != nil {
 		setRequestErrmsg(c, err, "解析导入表单失败")
-		response.Error(c, http.StatusBadRequest, response.CodeInvalidRequest, "导入请求无效")
+		var limit *http.MaxBytesError
+		if isDocumentAPI && errors.As(err, &limit) {
+			response.Error(c, http.StatusRequestEntityTooLarge, response.CodeInvalidRequest, "导入请求体超过 160 MiB")
+		} else {
+			response.Error(c, http.StatusBadRequest, response.CodeInvalidRequest, "导入请求无效")
+		}
 		return
 	}
 
 	defer c.Request.MultipartForm.RemoveAll()
 
 	targetNodeID := strings.TrimSpace(c.PostForm("targetNodeId"))
+	if isDocumentAPI {
+		if rawParentID, present := c.GetPostForm("parentId"); present {
+			parentID := strings.TrimSpace(rawParentID)
+			if targetNodeID != "" && targetNodeID != parentID {
+				response.Error(c, http.StatusBadRequest, response.CodeInvalidRequest, "parentId 与 targetNodeId 不一致")
+				return
+			}
+			targetNodeID = parentID
+		}
+	}
 	autoExtractTitle, err := parseWorkspaceImportBoolFormValue(c.PostForm("autoExtractTitle"))
 	if err != nil {
 		setRequestErrmsg(c, err, "解析导入选项失败")

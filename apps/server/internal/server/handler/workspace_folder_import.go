@@ -525,10 +525,11 @@ func (h *workspaceHandler) createWorkspaceImportedUnsupportedFile(
 	}
 	runtimeState.createdNodes = append(runtimeState.createdNodes, workspaceImportCreatedNodeResponse{
 		NodeID:           nodeID,
+		DocumentID:       &document.DocumentID,
 		ParentID:         parentID,
 		Title:            title,
 		Type:             models.NodeTypeDoc,
 		ImportedFileKind: models.ImportedFileKindUnsupported,
 	})
-	return &nodeID, nil, nil
+	return &nodeID, &document.DocumentID, nil
 }

@@ -167,6 +167,7 @@ type createWorkspaceNodeRequest struct {
 	DocumentIdentifier *string                `json:"documentIdentifier"`
 	TemplateID         *string                `json:"templateId"`
 	Format             *models.DocumentFormat `json:"format"`
+	initialContent     *string
 }
 
 type createWorkspaceNodeResponse struct {
@@ -186,8 +187,9 @@ type moveWorkspaceNodeRequest struct {
 }
 
 type saveWorkspaceDocumentRequest struct {
-	ContentMD   string `json:"contentMd"`
-	BaseVersion int    `json:"baseVersion" binding:"required"`
+	ContentMD     string `json:"contentMd"`
+	BaseVersion   int    `json:"baseVersion" binding:"required"`
+	appendContent bool
 }
 
 type saveWorkspaceDocumentResponse struct {
@@ -504,10 +506,27 @@ func (h *workspaceHandler) CreateNode(c *gin.Context) {
 		return
 	}
 
+	spaceID, spaceAccess := h.requireNodeCreateAccess(c, actorUserID)
+	if spaceAccess == nil {
+		return
+	}
+
+	var req createWorkspaceNodeRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.WorkspaceErrCreateNodeRequest.Write(c)
+		return
+	}
+
+	if created := h.createNode(c, actorUserID, spaceID, spaceAccess, req); created != nil {
+		response.JSON(c, http.StatusOK, created)
+	}
+}
+
+func (h *workspaceHandler) requireNodeCreateAccess(c *gin.Context, actorUserID string) (string, *repository.WorkspaceSpacePermissionSnapshot) {
 	spaceID := strings.TrimSpace(c.Param("spaceId"))
 	if spaceID == "" {
 		response.WorkspaceErrSpaceIDRequired.Write(c)
-		return
+		return "", nil
 	}
 	spaceAccess, err := h.ensureSpaceWritable(c.Request.Context(), spaceID, actorUserID)
 	if err != nil {
@@ -519,47 +538,50 @@ func (h *workspaceHandler) CreateNode(c *gin.Context) {
 		default:
 			response.InternalError(c)
 		}
-		return
+		return "", nil
 	}
 
-	var req createWorkspaceNodeRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.WorkspaceErrCreateNodeRequest.Write(c)
-		return
-	}
+	return spaceID, spaceAccess
+}
 
+func (h *workspaceHandler) createNode(
+	c *gin.Context,
+	actorUserID, spaceID string,
+	spaceAccess *repository.WorkspaceSpacePermissionSnapshot,
+	req createWorkspaceNodeRequest,
+) *createWorkspaceNodeResponse {
 	if req.Type != models.NodeTypeFolder && req.Type != models.NodeTypeDoc {
 		response.WorkspaceErrNodeType.Write(c)
-		return
+		return nil
 	}
 
 	documentFormat, err := resolveCreateNodeDocumentFormat(req.Format)
 	if err != nil {
 		if errors.Is(err, errWorkspaceDocumentFormatInvalid) {
 			response.WorkspaceErrDocumentFormatInvalid.Write(c)
-			return
+			return nil
 		}
 		response.InternalError(c)
-		return
+		return nil
 	}
 	if req.Type != models.NodeTypeDoc && req.Format != nil {
 		response.WorkspaceErrCreateNodeRequest.Write(c)
-		return
+		return nil
 	}
 	if req.Type == models.NodeTypeDoc && documentFormat != models.DocumentFormatMarkdown {
 		if h.onlyOfficeConfigService == nil {
 			response.WorkspaceErrOnlyOfficeDisabled.Write(c)
-			return
+			return nil
 		}
 		onlyOfficeConfig, err := h.onlyOfficeConfigService.GetConfig(c.Request.Context())
 		if err != nil {
 			setRequestErrmsg(c, err, "读取 ONLYOFFICE 配置失败")
 			response.InternalError(c)
-			return
+			return nil
 		}
 		if !onlyOfficeConfig.Enabled {
 			response.WorkspaceErrOnlyOfficeDisabled.Write(c)
-			return
+			return nil
 		}
 	}
 
@@ -569,18 +591,18 @@ func (h *workspaceHandler) CreateNode(c *gin.Context) {
 	}
 	if req.Type != models.NodeTypeDoc && templateID != "" {
 		response.WorkspaceErrCreateNodeRequest.Write(c)
-		return
+		return nil
 	}
 
 	var selectedTemplate *service.DocumentTemplateDetail
 	if req.Type == models.NodeTypeDoc && templateID != "" {
 		if documentFormat != models.DocumentFormatMarkdown {
 			response.WorkspaceErrCreateNodeRequest.Write(c)
-			return
+			return nil
 		}
 		if h.documentTemplateService == nil {
 			response.InternalError(c)
-			return
+			return nil
 		}
 		template, err := h.documentTemplateService.GetEnabledTemplateByID(c.Request.Context(), templateID)
 		if err != nil {
@@ -593,7 +615,7 @@ func (h *workspaceHandler) CreateNode(c *gin.Context) {
 			default:
 				response.InternalError(c)
 			}
-			return
+			return nil
 		}
 		selectedTemplate = &template
 	}
@@ -612,21 +634,21 @@ func (h *workspaceHandler) CreateNode(c *gin.Context) {
 	}
 	if models.IsHiddenWorkspaceName(title) {
 		response.WorkspaceErrHiddenNodeName.Write(c)
-		return
+		return nil
 	}
 	readerSlug, identifierValidationErr := normalizeWorkspaceDocumentIdentifier(req.DocumentIdentifier)
 	if identifierValidationErr != nil {
 		setRequestErrmsg(c, identifierValidationErr, "校验文档标识失败")
 		if errors.Is(identifierValidationErr, errWorkspaceDocumentIdentifierReserved) {
 			response.WorkspaceErrDocumentIdentifierReserved.Write(c)
-			return
+			return nil
 		}
 		response.WorkspaceErrDocumentIdentifierInvalid.Write(c)
-		return
+		return nil
 	}
 	if req.Type != models.NodeTypeDoc && readerSlug != nil {
 		response.WorkspaceErrCreateNodeRequest.Write(c)
-		return
+		return nil
 	}
 
 	parentID := normalizeOptionalString(req.ParentID)
@@ -635,29 +657,29 @@ func (h *workspaceHandler) CreateNode(c *gin.Context) {
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				response.WorkspaceErrParentNodeNotFound.Write(c)
-				return
+				return nil
 			}
 			response.InternalError(c)
-			return
+			return nil
 		}
 		if parent.ImportedFileKind == models.ImportedFileKindUnsupported {
 			response.WorkspaceErrParentNodeNotFound.Write(c)
-			return
+			return nil
 		}
 		if strings.TrimSpace(parent.SpaceID) != spaceID {
 			response.WorkspaceErrParentNodeNotTargetSpace.Write(c)
-			return
+			return nil
 		}
 	}
 
 	if !h.requireNodePermission(c, spaceID, actorUserID, parentID, false) {
-		return
+		return nil
 	}
 
 	maxSort, err := h.workspaceRepo.GetMaxNodeSort(c.Request.Context(), spaceID, parentID)
 	if err != nil {
 		response.InternalError(c)
-		return
+		return nil
 	}
 
 	now := time.Now().UTC()
@@ -691,6 +713,9 @@ func (h *workspaceHandler) CreateNode(c *gin.Context) {
 		initialContent := ""
 		if selectedTemplate != nil {
 			initialContent = selectedTemplate.ContentMD
+		}
+		if req.initialContent != nil {
+			initialContent = *req.initialContent
 		}
 		documentID := node.NodeID
 		doc = &models.Document{
@@ -733,7 +758,7 @@ func (h *workspaceHandler) CreateNode(c *gin.Context) {
 			if bootstrapErr != nil {
 				setRequestErrmsg(c, bootstrapErr, "初始化 Office 文档模板失败")
 				response.InternalError(c)
-				return
+				return nil
 			}
 			doc.ContentMD = ""
 			doc.SourceBlobID = &sourceBlob.BlobID
@@ -766,13 +791,13 @@ func (h *workspaceHandler) CreateNode(c *gin.Context) {
 		setRequestErrmsg(c, err, "创建目录节点失败")
 		if isWorkspaceUniqueConstraintError(err) && readerSlug != nil {
 			response.WorkspaceErrDocumentIdentifierConflict.Write(c)
-			return
+			return nil
 		}
 		response.InternalError(c)
-		return
+		return nil
 	}
 
-	response.JSON(c, http.StatusOK, responseBody)
+	return &responseBody
 }
 
 // UpdateNode 更新目录节点标题/父级/排序。
@@ -797,6 +822,10 @@ func (h *workspaceHandler) UpdateNode(c *gin.Context) {
 		response.WorkspaceErrUpdateNodeRequest.Write(c)
 		return
 	}
+	h.updateNode(c, actorUserID, nodeID, req)
+}
+
+func (h *workspaceHandler) updateNode(c *gin.Context, actorUserID, nodeID string, req updateWorkspaceNodeRequest) {
 	if req.Title == nil && req.ParentID == nil && req.Sort == nil {
 		response.JSON(c, http.StatusOK, struct{}{})
 		return
@@ -898,11 +927,18 @@ func (h *workspaceHandler) UpdateNode(c *gin.Context) {
 		TouchSpace:    strings.TrimSpace(node.SpaceID),
 		TouchedAt:     now,
 	}); err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
 			response.WorkspaceErrNodeNotFound.Write(c)
-			return
+		case errors.Is(err, repository.ErrWorkspaceMoveCycleDetected):
+			response.WorkspaceErrNodeMoveCycleDetected.Write(c)
+		case errors.Is(err, repository.ErrWorkspaceMoveTargetParentNotFound):
+			response.WorkspaceErrParentNodeNotFound.Write(c)
+		case errors.Is(err, repository.ErrWorkspaceMoveTargetParentNotInSameSpace):
+			response.WorkspaceErrParentNodeNotTargetSpace.Write(c)
+		default:
+			response.InternalError(c)
 		}
-		response.InternalError(c)
 		return
 	}
 
@@ -935,6 +971,10 @@ func (h *workspaceHandler) MoveNode(c *gin.Context) {
 		response.WorkspaceErrMoveNodeRequest.Write(c)
 		return
 	}
+	h.moveNode(c, actorUserID, nodeID, req)
+}
+
+func (h *workspaceHandler) moveNode(c *gin.Context, actorUserID, nodeID string, req moveWorkspaceNodeRequest) {
 	if req.TargetIndex == nil || *req.TargetIndex < 0 {
 		response.WorkspaceErrMoveNodeRequest.Write(c)
 		return
@@ -1019,7 +1059,10 @@ func (h *workspaceHandler) DeleteNode(c *gin.Context) {
 		response.WorkspaceErrNodeIDRequired.Write(c)
 		return
 	}
+	h.deleteNode(c, actorUserID, nodeID, c.Query("leafOnly") == "true", nil)
+}
 
+func (h *workspaceHandler) deleteNode(c *gin.Context, actorUserID, nodeID string, leafOnly bool, apiDelete *documentAPINodeDeleteOptions) {
 	node, err := h.workspaceRepo.GetNodeByNodeID(c.Request.Context(), nodeID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -1048,7 +1091,28 @@ func (h *workspaceHandler) DeleteNode(c *gin.Context) {
 	}
 
 	now := time.Now().UTC()
-	deleted, err := h.workspaceRepo.DeleteNode(c.Request.Context(), nodeID, spaceID, now, c.Query("leafOnly") == "true")
+	var deleted bool
+	if apiDelete == nil {
+		deleted, err = h.workspaceRepo.DeleteNode(c.Request.Context(), nodeID, spaceID, now, leafOnly)
+	} else {
+		policy, ok := apiDelete.policy(c, node)
+		if !ok {
+			return
+		}
+		deleted, err = h.workspaceRepo.DeleteNodeWithPolicy(c.Request.Context(), nodeID, spaceID, now, policy)
+	}
+	if errors.Is(err, repository.ErrWorkspaceNodeHasChildren) {
+		response.Error(c, http.StatusConflict, response.CodeInvalidRequest, "节点含有子节点。需要递归删除时请使用 recursive=true。")
+		return
+	}
+	if errors.Is(err, repository.ErrWorkspaceDeleteDocumentLocked) {
+		if apiDelete != nil && apiDelete.recursive {
+			response.Error(c, http.StatusForbidden, response.CodeDocumentPasswordRequired, "目录中含有已加锁的文档，请单独验证并删除。")
+		} else {
+			writeDocumentPasswordError(c, service.ErrDocumentPasswordRequired)
+		}
+		return
+	}
 	if errors.Is(err, repository.ErrExpectedLeafFile) {
 		response.Error(c, http.StatusConflict, response.CodeInvalidRequest, "只能删除单个文件，请先移走子项，再刷新目录。")
 		return
@@ -1097,100 +1161,105 @@ func (h *workspaceHandler) SaveDocument(c *gin.Context) {
 		return
 	}
 
+	if !h.requireDocumentWrite(c, documentID, actorUserID) {
+		return
+	}
+	saved, conflict := h.saveMarkdownDocument(c, actorUserID, documentID, req, nil)
+	if saved == nil {
+		return
+	}
+	if conflict {
+		h.writeDocumentVersionConflict(c, mapWorkspaceDocumentResponse(*saved))
+		return
+	}
+	response.JSON(c, http.StatusOK, saveWorkspaceDocumentResponse{
+		Document: mapWorkspaceDocumentResponse(*saved),
+	})
+}
+
+// saveMarkdownDocument writes a new revision for an already authorized editor.
+func (h *workspaceHandler) saveMarkdownDocument(
+	c *gin.Context,
+	actorUserID, documentID string,
+	req saveWorkspaceDocumentRequest,
+	passwordGeneration *string,
+) (*workspaceDocumentRow, bool) {
 	currentRecord, err := h.workspaceRepo.GetDocumentByDocumentID(c.Request.Context(), documentID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			response.WorkspaceErrDocumentNotFound.Write(c)
-			return
+			return nil, false
 		}
 		response.InternalError(c)
-		return
+		return nil, false
 	}
-	current := workspaceDocumentRow{
-		DocumentID:       currentRecord.DocumentID,
-		NodeID:           currentRecord.NodeID,
-		ThemeID:          currentRecord.ThemeID,
-		Format:           currentRecord.Format,
-		ImportedFileKind: currentRecord.ImportedFileKind,
-		Title:            currentRecord.Title,
-		ContentMD:        currentRecord.ContentMD,
-		Version:          currentRecord.Version,
-		SourceBlobID:     currentRecord.SourceBlobID,
-		SourceFileName:   currentRecord.SourceFileName,
-		SourceMimeType:   currentRecord.SourceMimeType,
-		ContentVersion:   currentRecord.ContentVersion,
-		SpaceID:          currentRecord.SpaceID,
-		UpdatedAtRaw:     currentRecord.UpdatedAtRaw,
-	}
-
+	current := workspaceDocumentRowFromRecord(currentRecord)
 	spaceID := strings.TrimSpace(current.SpaceID)
-	if !h.requireDocumentWrite(c, documentID, actorUserID) {
-		return
-	}
 
 	if current.ImportedFileKind == models.ImportedFileKindImage {
 		response.WorkspaceErrMarkdownOnlyOperation.Write(c)
-		return
+		return nil, false
 	}
 	if current.Version != req.BaseVersion {
-		h.writeDocumentVersionConflict(c, mapWorkspaceDocumentResponse(current))
-		return
+		return &current, true
 	}
 	if current.Format != models.DocumentFormatMarkdown {
 		response.WorkspaceErrMarkdownOnlyOperation.Write(c)
-		return
+		return nil, false
 	}
 
+	content := req.ContentMD
+	if req.appendContent {
+		content = current.ContentMD + content
+	}
 	now := time.Now().UTC()
 	nextVersion := current.Version + 1
 	revision := &models.DocumentRevision{
 		DocumentRevisionID: strings.ToLower(ulid.Make().String()),
 		DocumentID:         documentID,
 		Version:            nextVersion,
-		ContentMD:          req.ContentMD,
+		ContentMD:          content,
 		BaseVersion:        req.BaseVersion,
 		EditorUserID:       &actorUserID,
 		Source:             models.RevisionSourceRemote,
 		CreatedAt:          now,
 	}
 	saved, err := h.workspaceRepo.SaveDocument(c.Request.Context(), repository.WorkspaceSaveDocumentParams{
-		DocumentID:  documentID,
-		BaseVersion: req.BaseVersion,
-		NextVersion: nextVersion,
-		ContentMD:   req.ContentMD,
-		ActorUserID: actorUserID,
-		NodeID:      current.NodeID,
-		SpaceID:     spaceID,
-		TouchedAt:   now,
-		Revision:    revision,
+		DocumentID:         documentID,
+		BaseVersion:        req.BaseVersion,
+		NextVersion:        nextVersion,
+		ContentMD:          content,
+		ActorUserID:        actorUserID,
+		NodeID:             current.NodeID,
+		SpaceID:            spaceID,
+		TouchedAt:          now,
+		Revision:           revision,
+		PasswordGeneration: passwordGeneration,
 	})
 	if err != nil {
-		response.InternalError(c)
-		return
+		if errors.Is(err, repository.ErrWorkspaceDocumentContentTooLarge) {
+			response.Error(c, http.StatusRequestEntityTooLarge, response.CodeInvalidRequest, "文档正文超过存储上限")
+		} else {
+			response.InternalError(c)
+		}
+		return nil, false
 	}
 	if !saved {
 		latestRecord, latestErr := h.workspaceRepo.GetDocumentByDocumentID(c.Request.Context(), documentID)
 		if latestErr != nil {
-			response.InternalError(c)
-			return
+			if errors.Is(latestErr, gorm.ErrRecordNotFound) {
+				response.WorkspaceErrDocumentNotFound.Write(c)
+			} else {
+				response.InternalError(c)
+			}
+			return nil, false
 		}
-		h.writeDocumentVersionConflict(c, mapWorkspaceDocumentResponse(workspaceDocumentRow{
-			DocumentID:       latestRecord.DocumentID,
-			NodeID:           latestRecord.NodeID,
-			ThemeID:          latestRecord.ThemeID,
-			Format:           latestRecord.Format,
-			ImportedFileKind: latestRecord.ImportedFileKind,
-			Title:            latestRecord.Title,
-			ContentMD:        latestRecord.ContentMD,
-			Version:          latestRecord.Version,
-			SourceBlobID:     latestRecord.SourceBlobID,
-			SourceFileName:   latestRecord.SourceFileName,
-			SourceMimeType:   latestRecord.SourceMimeType,
-			ContentVersion:   latestRecord.ContentVersion,
-			SpaceID:          latestRecord.SpaceID,
-			UpdatedAtRaw:     latestRecord.UpdatedAtRaw,
-		}))
-		return
+		if passwordGeneration != nil && latestRecord.Version == req.BaseVersion {
+			writeDocumentPasswordError(c, service.ErrDocumentPasswordRequired)
+			return nil, false
+		}
+		latest := workspaceDocumentRowFromRecord(latestRecord)
+		return &latest, true
 	}
 
 	if h != nil && h.renderCache != nil {
@@ -1199,27 +1268,49 @@ func (h *workspaceHandler) SaveDocument(c *gin.Context) {
 	}
 
 	recordDocumentActivity(c, h.auditLogRepo, actorUserID, documentID, "edit")
-	current.ContentMD = req.ContentMD
+	current.ContentMD = content
 	current.Version = nextVersion
 	current.ContentVersion = nextVersion
 	current.UpdatedAtRaw = now.Format(time.RFC3339Nano)
 
-	if h != nil && h.documentImageAssetService != nil && current.ImportedFileKind != models.ImportedFileKindText {
-		if syncErr := h.documentImageAssetService.SyncDocumentImageAssets(
-			c.Request.Context(),
-			service.SyncDocumentImageAssetsInput{
-				DocumentID:   documentID,
-				SpaceID:      spaceID,
-				ContentMD:    req.ContentMD,
-				ReferencedAt: now,
-			},
-		); syncErr != nil {
-			setRequestErrmsg(c, syncErr, "同步文档图片引用失败")
-		}
+	if current.ImportedFileKind != models.ImportedFileKindText {
+		h.syncDocumentImageAssets(c, documentID, spaceID, content, now)
 	}
-	response.JSON(c, http.StatusOK, saveWorkspaceDocumentResponse{
-		Document: mapWorkspaceDocumentResponse(current),
+	return &current, false
+}
+
+func (h *workspaceHandler) syncDocumentImageAssets(c *gin.Context, documentID, spaceID, content string, at time.Time) {
+	if h.documentImageAssetService == nil {
+		return
+	}
+	err := h.documentImageAssetService.SyncDocumentImageAssets(c.Request.Context(), service.SyncDocumentImageAssetsInput{
+		DocumentID:   documentID,
+		SpaceID:      spaceID,
+		ContentMD:    content,
+		ReferencedAt: at,
 	})
+	if err != nil {
+		setRequestErrmsg(c, err, "同步文档图片引用失败")
+	}
+}
+
+func workspaceDocumentRowFromRecord(record *repository.WorkspaceDocumentRecord) workspaceDocumentRow {
+	return workspaceDocumentRow{
+		DocumentID:       record.DocumentID,
+		NodeID:           record.NodeID,
+		ThemeID:          record.ThemeID,
+		Format:           record.Format,
+		ImportedFileKind: record.ImportedFileKind,
+		Title:            record.Title,
+		ContentMD:        record.ContentMD,
+		Version:          record.Version,
+		SourceBlobID:     record.SourceBlobID,
+		SourceFileName:   record.SourceFileName,
+		SourceMimeType:   record.SourceMimeType,
+		ContentVersion:   record.ContentVersion,
+		SpaceID:          record.SpaceID,
+		UpdatedAtRaw:     record.UpdatedAtRaw,
+	}
 }
 
 // UpdateDocumentIdentifier 更新文档阅读标识（同空间唯一）。
@@ -1245,8 +1336,11 @@ func (h *workspaceHandler) UpdateDocumentIdentifier(c *gin.Context) {
 		response.WorkspaceErrDocumentIdentifierInvalid.Write(c)
 		return
 	}
+	h.updateDocumentIdentifier(c, actorUserID, documentID, req.Identifier)
+}
 
-	normalizedIdentifier, normalizeErr := normalizeWorkspaceDocumentIdentifier(req.Identifier)
+func (h *workspaceHandler) updateDocumentIdentifier(c *gin.Context, actorUserID, documentID string, identifier *string) {
+	normalizedIdentifier, normalizeErr := normalizeWorkspaceDocumentIdentifier(identifier)
 	if normalizeErr != nil {
 		setRequestErrmsg(c, normalizeErr, "校验文档标识失败")
 		if errors.Is(normalizeErr, errWorkspaceDocumentIdentifierReserved) {
@@ -1257,7 +1351,14 @@ func (h *workspaceHandler) UpdateDocumentIdentifier(c *gin.Context) {
 		return
 	}
 
-	currentRecord, err := h.workspaceRepo.GetDocumentByDocumentID(c.Request.Context(), documentID)
+	ctx := c.Request.Context()
+	getDocument := h.workspaceRepo.GetDocumentByDocumentID
+	authorizeWrite := h.visibilityService.AuthorizeDocumentWrite
+	if documentAPIActorID(c) != "" {
+		getDocument = h.workspaceRepo.GetDocumentIncludingImportedOriginal
+		authorizeWrite = h.visibilityService.AuthorizeDocumentFileWrite
+	}
+	currentRecord, err := getDocument(ctx, documentID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			response.WorkspaceErrDocumentNotFound.Write(c)
@@ -1268,7 +1369,8 @@ func (h *workspaceHandler) UpdateDocumentIdentifier(c *gin.Context) {
 	}
 
 	spaceID := strings.TrimSpace(currentRecord.SpaceID)
-	if !h.requireDocumentWrite(c, documentID, actorUserID) {
+	if err := authorizeWrite(ctx, documentID, actorUserID); err != nil {
+		writeWorkspaceDocumentAccessError(c, err)
 		return
 	}
 
@@ -1923,6 +2025,9 @@ func (h *workspaceHandler) requireActorSession(c *gin.Context) (service.AuthSess
 }
 
 func (h *workspaceHandler) requireActorUserID(c *gin.Context) (string, bool) {
+	if actorID := documentAPIActorID(c); actorID != "" {
+		return actorID, true
+	}
 	session, ok := h.requireActorSession(c)
 	if !ok {
 		return "", false

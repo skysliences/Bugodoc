@@ -182,7 +182,7 @@ func (h *documentSharePageHandler) ImportedImageHandler(workspace *workspaceHand
 }
 
 func (h *workspaceHandler) serveImportedImage(c *gin.Context, documentID string) {
-	attachment, err := h.documentAttachmentRepo.GetByAttachmentID(c.Request.Context(), documentID)
+	attachment, err := h.getImportedFileAttachment(c.Request.Context(), documentID, models.ImportedFileKindImage)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		response.WorkspaceErrDocumentNotFound.Write(c)
 		return
@@ -190,12 +190,6 @@ func (h *workspaceHandler) serveImportedImage(c *gin.Context, documentID string)
 	if err != nil {
 		setRequestErrmsg(c, err, "读取导入图片失败")
 		response.InternalError(c)
-		return
-	}
-	if attachment.DocumentID != documentID || attachment.Status != models.EntityStatusActive ||
-		attachment.StorageProvider != string(service.ImageHostingProviderLocal) ||
-		!models.IsImportedImageObjectKey(attachment.ObjectKey) {
-		response.WorkspaceErrDocumentNotFound.Write(c)
 		return
 	}
 	switch attachment.MimeType {
@@ -208,4 +202,23 @@ func (h *workspaceHandler) serveImportedImage(c *gin.Context, documentID string)
 	appendVaryHeader(c, "Authorization")
 	c.Header("X-Content-Type-Options", "nosniff")
 	h.serveLocalDocumentAttachment(c, attachment, service.DocumentAttachmentLinkPurposePreview)
+}
+
+func (h *workspaceHandler) getImportedFileAttachment(ctx context.Context, documentID string, kind models.ImportedFileKind) (*models.DocumentAttachment, error) {
+	attachment, err := h.documentAttachmentRepo.GetByAttachmentID(ctx, documentID)
+	if err != nil {
+		return nil, err
+	}
+	if attachment == nil || attachment.DocumentID != documentID || attachment.Status != models.EntityStatusActive ||
+		attachment.StorageProvider != string(service.ImageHostingProviderLocal) {
+		return nil, gorm.ErrRecordNotFound
+	}
+	switch {
+	case kind == models.ImportedFileKindImage && models.IsImportedImageObjectKey(attachment.ObjectKey):
+		return attachment, nil
+	case kind == models.ImportedFileKindUnsupported && models.IsImportedOriginalObjectKey(attachment.ObjectKey):
+		return attachment, nil
+	default:
+		return nil, gorm.ErrRecordNotFound
+	}
 }

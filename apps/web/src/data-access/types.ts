@@ -610,6 +610,22 @@ export interface AdminProfile {
   updatedAt: string;
 }
 
+export type ApiKeyScope =
+  | "documents:create"
+  | "documents:update"
+  | "documents:read"
+  | "documents:manage"
+  | "documents:files"
+  | "documents:export";
+
+export interface ApiKeySummary {
+  id: string;
+  name: string;
+  scopes: ApiKeyScope[];
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
 export type AdminUserStatusFilter = "all" | "active" | "banned" | "deleted";
 
 export interface AdminUser {
@@ -1340,6 +1356,9 @@ export interface AdminGateway {
   updateProfile(input: { name?: string; avatarUrl?: string }): Promise<AdminProfile>;
   updatePassword(input: { currentPassword: string; newPassword: string; confirmPassword: string }): Promise<void>;
   uploadAvatar(file: File): Promise<AdminProfile>;
+  listApiKeys(): Promise<{ items: ApiKeySummary[] }>;
+  createApiKey(input: { name: string; scopes: ApiKeyScope[] }): Promise<{ key: ApiKeySummary; token: string }>;
+  revokeApiKey(id: string): Promise<void>;
   canManageSpace(spaceId: string): Promise<boolean>;
   listUsers(input?: AdminUserListInput): Promise<AdminUserListResult>;
   createUser(input: { email: string; name: string; password: string; role: "user" | AdminRole }): Promise<AdminUser>;

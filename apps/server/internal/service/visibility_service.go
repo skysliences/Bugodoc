@@ -144,6 +144,59 @@ func (s *VisibilityService) GetDocument(
 	return document, err
 }
 
+// GetReadableDocument includes uploaded files that have no browser preview.
+func (s *VisibilityService) GetReadableDocument(ctx context.Context, documentID, viewerUserID string) (*models.Document, error) {
+	return s.getDocument(ctx, documentID, viewerUserID, true)
+}
+
+// ListReadableSpaces returns the accessible spaces even when they contain no readable documents.
+func (s *VisibilityService) ListReadableSpaces(ctx context.Context, viewerUserID string, limit, offset int) ([]repository.HomepageVisibleSpaceRecord, int64, error) {
+	return s.spaceRepo.ListVisibleForHomepage(ctx, repository.ListVisibleHomepageSpacesParams{
+		ViewerUserID:       viewerUserID,
+		IncludeAllReadable: true,
+		Limit:              limit,
+		Offset:             offset,
+	})
+}
+
+func (s *VisibilityService) filterReadableCatalogRows(ctx context.Context, space *models.Space, viewerID string, rows []repository.ReaderPageTreeNodeRecord, canReview bool) ([]repository.ReaderPageTreeNodeRecord, error) {
+	owner := viewerID != "" && strings.TrimSpace(space.OwnerUserID) == viewerID
+	memberRead := owner
+	if !owner {
+		accessErr := s.authorizeRead(ctx, space.SpaceID, models.VisibilityMember, viewerID)
+		memberRead = accessErr == nil
+		if accessErr != nil && !errors.Is(accessErr, ErrViewerLoginRequired) && !errors.Is(accessErr, ErrSpaceAccessDenied) {
+			return nil, accessErr
+		}
+	}
+	denied := map[string]bool{}
+	if !owner && !canReview {
+		permissions, err := s.permissions.List(ctx, space.SpaceID, "", viewerID)
+		if err != nil {
+			return nil, err
+		}
+		for _, permission := range permissions {
+			if permission.AccessDenied {
+				denied[permission.DocumentID] = true
+			}
+		}
+	}
+	visible := rows[:0]
+	for _, row := range rows {
+		if row.DocumentID == nil {
+			if row.Type == models.NodeTypeFolder {
+				visible = append(visible, row)
+			}
+			continue
+		}
+		visibility := stricterVisibility(normalizeVisibility(space.Visibility), normalizeVisibility(models.Visibility(normalizeReaderString(row.DocumentVisibility))))
+		if !denied[*row.DocumentID] && (visibility != models.VisibilityMember || memberRead) {
+			visible = append(visible, row)
+		}
+	}
+	return visible, nil
+}
+
 // AuthorizeDocumentAttachmentDownload 保留附件下载的普通阅读权限要求。
 func (s *VisibilityService) AuthorizeDocumentAttachmentDownload(ctx context.Context, documentID, viewerUserID string) error {
 	_, err := s.getDocument(ctx, documentID, viewerUserID, false)

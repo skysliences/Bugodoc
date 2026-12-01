@@ -17,6 +17,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { showToast } from "../../components/ui/toast";
 import { type AdminProfile, type DataGateway } from "../../data-access";
 import { formatError } from "../../editor/status-utils";
+import { AdminApiKeysCard } from "../components/AdminApiKeysCard";
 import { AdminPageCard } from "../components/AdminPageLayout";
 import { AdminPasskeysCard } from "../components/AdminPasskeysCard";
 
@@ -599,6 +600,7 @@ export function AdminProfilePage({ dataGateway, onProfileUpdated }: AdminProfile
       </AdminPageCard>
 
       <AdminPasskeysCard auth={dataGateway.auth} />
+      {profile && <AdminApiKeysCard key={profile.userId} admin={dataGateway.admin} />}
 
       {cropDialogOpen && loadedAvatarImage
         ? createPortal(

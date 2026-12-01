@@ -59,6 +59,7 @@ import {
   type AdminUser,
   type AdminUserListInput,
   type AdminUserListResult,
+  type ApiKeySummary,
   type AuthCaptchaChallenge,
   type AuthCaptchaRefreshInput,
   type AuthGateway,
@@ -1461,6 +1462,19 @@ export function createHttpAdapter(options: HttpAdapterOptions): DataGateway {
         method: "POST",
         body: formData
       });
+    },
+    async listApiKeys() {
+      return request<{ items: ApiKeySummary[] }>("/admin/me/api-keys", { cache: "no-store" });
+    },
+    async createApiKey(input) {
+      return request<{ key: ApiKeySummary; token: string }>("/admin/me/api-keys", {
+        method: "POST",
+        cache: "no-store",
+        body: JSON.stringify({ name: input.name, scopes: input.scopes })
+      });
+    },
+    async revokeApiKey(id) {
+      await request<void>(`/admin/me/api-keys/${encodeURIComponent(id)}`, { method: "DELETE" });
     },
     async canManageSpace(spaceId: string) {
       const payload = await request<{ canManage: boolean }>(`/admin/spaces/${spaceId}/check`);

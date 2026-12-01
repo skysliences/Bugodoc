@@ -364,6 +364,17 @@ func (r *gormSpaceRepository) ListVisibleForHomepage(
 		if categoryID != "" {
 			query = query.Where(qualifiedColumn("s", models.SpaceColumns.CategoryID)+" = ?", categoryID)
 		}
+		if params.IncludeAllReadable {
+			query = query.
+				Where(qualifiedColumn("s", models.SpaceColumns.BannedAt) + " IS NULL").
+				Where(qualifiedColumn("s", models.SpaceColumns.DeletedAt) + " IS NULL")
+			if viewerUserID == "" {
+				return query.Where(normalizedSpaceVisibilityExpr+" = ?", models.VisibilityPublic)
+			}
+			return query.Where(r.db.WithContext(ctx).
+				Where(normalizedSpaceVisibilityExpr+" IN ?", []models.Visibility{models.VisibilityPublic, models.VisibilityAuthenticated}).
+				Or(r.spaceReaderMembership(ctx, viewerUserID)))
+		}
 		if viewerPlatformAdmin {
 			return query
 		}
@@ -1439,6 +1450,28 @@ func (r *gormSpaceRepository) HardDelete(ctx context.Context, spaceID string) (b
 	return spaceDeleted, nil
 }
 
+// spaceReaderMembership evaluates member-only access against the outer space alias s.
+func (r *gormSpaceRepository) spaceReaderMembership(ctx context.Context, userID string) *gorm.DB {
+	return r.db.WithContext(ctx).
+		Where(qualifiedColumn("s", models.SpaceColumns.OwnerUserID)+" = ?", userID).
+		Or("EXISTS (?)", r.db.WithContext(ctx).
+			Model(&models.UserAdminRole{}).
+			Select("1").
+			Where(models.UserAdminRoleColumns.UserID+" = ?", userID).
+			Where(models.UserAdminRoleColumns.Role+" = ?", models.AdminRolePlatformAdmin)).
+		Or("EXISTS (?)", r.db.WithContext(ctx).
+			Model(&models.SpaceAdminScope{}).
+			Select("1").
+			Where(models.SpaceAdminScopeColumns.SpaceID+" = "+qualifiedColumn("s", models.SpaceColumns.SpaceID)).
+			Where(models.SpaceAdminScopeColumns.UserID+" = ?", userID)).
+		Or("EXISTS (?)", r.db.WithContext(ctx).
+			Model(&models.SpaceMember{}).
+			Select("1").
+			Where(models.SpaceMemberColumns.SpaceID+" = "+qualifiedColumn("s", models.SpaceColumns.SpaceID)).
+			Where(models.SpaceMemberColumns.UserID+" = ?", userID).
+			Where(models.SpaceMemberColumns.Role+" IN ?", []models.Role{models.RoleOwner, models.RoleCollaborator, models.RoleReader}))
+}
+
 func (r *gormSpaceRepository) HasReaderAccess(ctx context.Context, spaceID string, userID string) (bool, error) {
 	if r == nil || r.db == nil {
 		return false, fmt.Errorf("space repository db is nil")
@@ -1458,32 +1491,8 @@ func (r *gormSpaceRepository) HasReaderAccess(ctx context.Context, spaceID strin
 		Select("1 AS hit").
 		Where(qualifiedColumn("s", models.SpaceColumns.SpaceID)+" = ?", spaceID).
 		Where(qualifiedColumn("s", models.SpaceColumns.Status)+" = ?", models.EntityStatusActive).
-		Where(qualifiedColumn("s", models.SpaceColumns.DeletedAt)+" IS NULL").
-		Where(
-			"("+
-				qualifiedColumn("s", models.SpaceColumns.OwnerUserID)+" = ? OR "+
-				"EXISTS (?) OR "+
-				"EXISTS (?) OR "+
-				"EXISTS (?)"+
-				")",
-			normalizedUserID,
-			r.db.WithContext(ctx).
-				Model(&models.UserAdminRole{}).
-				Select("1").
-				Where(qualifiedColumn("", models.UserAdminRoleColumns.UserID)+" = ?", normalizedUserID).
-				Where(qualifiedColumn("", models.UserAdminRoleColumns.Role)+" = ?", models.AdminRolePlatformAdmin),
-			r.db.WithContext(ctx).
-				Model(&models.SpaceAdminScope{}).
-				Select("1").
-				Where(qualifiedColumn("", models.SpaceAdminScopeColumns.SpaceID)+" = "+qualifiedColumn("s", models.SpaceColumns.SpaceID)).
-				Where(qualifiedColumn("", models.SpaceAdminScopeColumns.UserID)+" = ?", normalizedUserID),
-			r.db.WithContext(ctx).
-				Model(&models.SpaceMember{}).
-				Select("1").
-				Where(qualifiedColumn("", models.SpaceMemberColumns.SpaceID)+" = "+qualifiedColumn("s", models.SpaceColumns.SpaceID)).
-				Where(qualifiedColumn("", models.SpaceMemberColumns.UserID)+" = ?", normalizedUserID).
-				Where(qualifiedColumn("", models.SpaceMemberColumns.Role)+" IN ?", []models.Role{models.RoleOwner, models.RoleCollaborator, models.RoleReader}),
-		).
+		Where(qualifiedColumn("s", models.SpaceColumns.DeletedAt) + " IS NULL").
+		Where(r.spaceReaderMembership(ctx, normalizedUserID)).
 		Limit(1).
 		Take(&probe).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {

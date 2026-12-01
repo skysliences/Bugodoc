@@ -107,7 +107,7 @@ func (h *workspaceHandler) ListDocumentAttachments(c *gin.Context) {
 		return
 	}
 
-	publicReadable := h.isDocumentPubliclyReadable(c.Request.Context(), documentID)
+	publicReadable := documentAPIActorID(c) == "" && h.isDocumentPubliclyReadable(c.Request.Context(), documentID)
 	config := service.DefaultImageHostingConfig()
 	if h.imageHostingService != nil {
 		if loadedConfig, configErr := h.imageHostingService.GetConfig(c.Request.Context()); configErr == nil {
@@ -398,7 +398,7 @@ func (h *workspaceHandler) UploadDocumentAttachment(c *gin.Context) {
 		return
 	}
 
-	publicReadable := h.isDocumentPubliclyReadable(c.Request.Context(), documentID)
+	publicReadable := documentAPIActorID(c) == "" && h.isDocumentPubliclyReadable(c.Request.Context(), documentID)
 	publicDownloadURL := ""
 	if publicReadable {
 		resolvedURL, resolvedURLErr := h.resolveAttachmentPublicDownloadURL(
@@ -463,7 +463,7 @@ func (h *workspaceHandler) DeleteDocumentAttachment(c *gin.Context) {
 		response.DocumentAttachmentErrAttachmentNotFound.Write(c)
 		return
 	}
-	physicalDelete := parseBoolLikeValue(c.Query("physicalDelete"))
+	physicalDelete := documentAPIActorID(c) == "" && parseBoolLikeValue(c.Query("physicalDelete"))
 	if !physicalDelete {
 		if attachment.Status == models.EntityStatusDeleted {
 			response.JSON(c, http.StatusOK, struct{}{})
@@ -931,6 +931,9 @@ func (h *workspaceHandler) serveLocalDocumentAttachment(
 }
 
 func (h *workspaceHandler) resolveOptionalViewerUserID(c *gin.Context) (string, error) {
+	if actorID := documentAPIActorID(c); actorID != "" {
+		return actorID, nil
+	}
 	rawToken, ok := bearerTokenFromRequest(c)
 	if !ok {
 		return "", nil

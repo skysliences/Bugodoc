@@ -236,36 +236,44 @@ func (s *AuthService) Refresh(ctx context.Context, refreshToken string) (AuthSes
 }
 
 func (s *AuthService) Me(ctx context.Context, accessToken string) (AuthSession, error) {
+	user, _, err := s.accessTokenUser(ctx, accessToken)
+	if err != nil {
+		return AuthSession{}, err
+	}
+	return AuthSession{User: authUserFromModel(user), Token: accessToken}, nil
+}
+
+func (s *AuthService) accessTokenUser(ctx context.Context, accessToken string) (*models.User, parsedToken, error) {
 	if s == nil || s.userRepo == nil {
-		return AuthSession{}, errors.New("auth service dependencies are nil")
+		return nil, parsedToken{}, errors.New("auth service dependencies are nil")
 	}
 
 	token, err := s.parseToken(accessToken, authTokenTypeAccess)
 	if err != nil {
-		return AuthSession{}, ErrUnauthorized
+		return nil, parsedToken{}, ErrUnauthorized
 	}
 
 	user, err := s.userRepo.GetByUserID(ctx, token.UserID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return AuthSession{}, ErrUnauthorized
+			return nil, token, ErrUnauthorized
 		}
-		return AuthSession{}, err
+		return nil, token, err
 	}
 	if err := ensureAuthUserActive(user); err != nil {
 		if errors.Is(err, ErrUserBanned) || errors.Is(err, ErrUserDeleted) {
-			return AuthSession{}, ErrUnauthorized
+			return nil, token, ErrUnauthorized
 		}
-		return AuthSession{}, err
+		return nil, token, err
 	}
 	if user.TOTPSecret == "" || token.MFAGeneration != user.MFAGeneration {
-		return AuthSession{}, ErrUnauthorized
+		return nil, token, ErrUnauthorized
 	}
 
 	if err := ensureAuthUserLoginIPAllowed(ctx, user); err != nil {
-		return AuthSession{}, err
+		return nil, token, err
 	}
-	return AuthSession{User: authUserFromModel(user), Token: accessToken}, nil
+	return user, token, nil
 }
 
 func (s *AuthService) Logout(ctx context.Context, accessToken string) error {

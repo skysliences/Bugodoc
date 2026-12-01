@@ -13,6 +13,8 @@ import (
 // RequestIDContextKey 用于在请求生命周期内传递 request_id。
 const RequestIDContextKey = "request_id"
 
+const httpErrorStatusContextKey = "preserve_http_error_status"
+
 const (
 	// SuccessCode 统一成功响应码。
 	SuccessCode = 0
@@ -53,7 +55,12 @@ func RequestIDFromContext(c *gin.Context) string {
 
 // JSON 统一输出 JSON 成功响应，并自动附带 request_id。
 func JSON[T any](c *gin.Context, _ int, data T) {
-	c.JSON(http.StatusOK, JsonResult[T]{
+	JSONWithStatus(c, http.StatusOK, data)
+}
+
+// JSONWithStatus keeps the HTTP status for endpoints intended for API clients.
+func JSONWithStatus[T any](c *gin.Context, status int, data T) {
+	c.JSON(status, JsonResult[T]{
 		Code:      SuccessCode,
 		Message:   SuccessMessage,
 		RequestID: RequestIDFromContext(c),
@@ -61,8 +68,18 @@ func JSON[T any](c *gin.Context, _ int, data T) {
 	})
 }
 
+// PreserveHTTPErrorStatus enables standard HTTP errors without changing older API routes.
+func PreserveHTTPErrorStatus(c *gin.Context) {
+	c.Set(httpErrorStatusContextKey, true)
+	c.Next()
+}
+
 // Error 统一输出 JSON 错误响应，并自动附带 request_id。
 func Error(c *gin.Context, status int, code string, message string) {
+	if c.GetBool(httpErrorStatusContextKey) {
+		ErrorWithStatus(c, status, code, message)
+		return
+	}
 	writeError(c, NormalizeErrorHTTPStatus(status), code, message)
 }
 

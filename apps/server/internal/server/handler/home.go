@@ -59,6 +59,18 @@ func (h *homeHandler) Home(c *gin.Context) {
 	h.renderPage(c, false)
 }
 
+// APIDocs serves the official API reference without requiring an authenticated session.
+func (h *homeHandler) APIDocs(c *gin.Context) {
+	body, err := view.RenderAPIDocsPage(h.webOrigin + "/admin/profile")
+	if err != nil {
+		setRequestErrmsg(c, err, "渲染 API 文档失败")
+		c.String(http.StatusInternalServerError, "暂时无法加载 API 文档")
+		return
+	}
+	c.Header("Cache-Control", "public, max-age=300")
+	c.Data(http.StatusOK, "text/html; charset=utf-8", body)
+}
+
 // CreateSpace handles the homepage dialog's form submission.
 func (h *homeHandler) CreateSpace(c *gin.Context) {
 	viewer := h.resolveOptionalViewerIdentity(c)

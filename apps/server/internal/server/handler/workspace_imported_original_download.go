@@ -42,18 +42,13 @@ func (h *workspaceHandler) ServeImportedOriginal(c *gin.Context) {
 		return
 	}
 
-	attachment, err := h.documentAttachmentRepo.GetByAttachmentID(ctx, documentID)
+	attachment, err := h.getImportedFileAttachment(ctx, documentID, models.ImportedFileKindUnsupported)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		response.DocumentAttachmentErrAttachmentNotFound.WriteWithStatus(c)
 		return
 	}
 	if err != nil {
 		writeImportedOriginalDownloadError(c, err)
-		return
-	}
-	if attachment == nil || attachment.DocumentID != documentID || attachment.Status != models.EntityStatusActive ||
-		attachment.StorageProvider != string(service.ImageHostingProviderLocal) || !models.IsImportedOriginalObjectKey(attachment.ObjectKey) {
-		response.DocumentAttachmentErrAttachmentNotFound.WriteWithStatus(c)
 		return
 	}
 	targetPath, err := h.resolveLocalAttachmentTargetPath(attachment.ObjectKey)

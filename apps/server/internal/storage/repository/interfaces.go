@@ -17,7 +17,10 @@ var (
 	// ErrWorkspaceMoveTargetParentNotInSameSpace 表示目标父节点不在同一空间。
 	ErrWorkspaceMoveTargetParentNotInSameSpace = errors.New("workspace move target parent not in same space")
 	// ErrWorkspaceMoveCycleDetected 表示目标父节点在当前节点子树内，形成循环父子。
-	ErrWorkspaceMoveCycleDetected = errors.New("workspace move cycle detected")
+	ErrWorkspaceMoveCycleDetected       = errors.New("workspace move cycle detected")
+	ErrWorkspaceDocumentContentTooLarge = errors.New("workspace document content exceeds storage capacity")
+	ErrWorkspaceNodeHasChildren         = errors.New("workspace node has children")
+	ErrWorkspaceDeleteDocumentLocked    = errors.New("workspace deletion includes a locked document")
 )
 
 // UserRepository 用户仓储最小接口，服务层可按需扩展。
@@ -731,6 +734,9 @@ type WorkspaceSaveDocumentParams struct {
 	SpaceID     string
 	TouchedAt   time.Time
 	Revision    *models.DocumentRevision
+	// PasswordGeneration checks the lock in the same write as the document version.
+	// nil skips the check; a pointer to an empty string requires an unlocked document.
+	PasswordGeneration *string
 }
 
 // WorkspaceSaveOfficeDocumentParams 工作区保存 Office 文档参数。
@@ -747,6 +753,7 @@ type WorkspaceSaveOfficeDocumentParams struct {
 	SpaceID            string
 	TouchedAt          time.Time
 	FileRevision       *models.DocumentFileRevision
+	PasswordGeneration *string
 }
 
 // WorkspaceMoveNodeParams 工作区节点移动参数（支持同级重排与跨父级移动）。
@@ -757,6 +764,13 @@ type WorkspaceMoveNodeParams struct {
 	ActorUserID        string
 	TouchSpace         string
 	TouchedAt          time.Time
+}
+
+// WorkspaceNodeDeletePolicy restricts a deletion to its checked document lock state.
+type WorkspaceNodeDeletePolicy struct {
+	RequireNoChildren            bool
+	AuthorizedDocumentID         string
+	AuthorizedPasswordGeneration string
 }
 
 // WorkspaceUpdateDocumentIdentifierParams 工作区更新文档阅读标识参数。
@@ -786,10 +800,13 @@ type WorkspaceRepository interface {
 	UpdateNode(ctx context.Context, params WorkspaceUpdateNodeParams) error
 	MoveNode(ctx context.Context, params WorkspaceMoveNodeParams) error
 	DeleteNode(ctx context.Context, nodeID string, touchSpace string, touchedAt time.Time, leafOnly bool) (bool, error)
+	DeleteNodeWithPolicy(ctx context.Context, nodeID string, touchSpace string, touchedAt time.Time, policy WorkspaceNodeDeletePolicy) (bool, error)
 	GetDocumentByDocumentID(ctx context.Context, documentID string) (*WorkspaceDocumentRecord, error)
+	GetDocumentIncludingImportedOriginal(ctx context.Context, documentID string) (*WorkspaceDocumentRecord, error)
 	UpdateDocumentIdentifier(ctx context.Context, params WorkspaceUpdateDocumentIdentifierParams) (bool, error)
 	SaveDocument(ctx context.Context, params WorkspaceSaveDocumentParams) (bool, error)
 	SaveOfficeDocument(ctx context.Context, params WorkspaceSaveOfficeDocumentParams) (bool, error)
+	ReplaceImportedDocumentFile(ctx context.Context, params WorkspaceReplaceImportedFileParams) (bool, error)
 	ListRevisionsByDocumentID(ctx context.Context, documentID string) ([]WorkspaceRevisionRecord, error)
 	ListRevisionSummariesByDocumentID(
 		ctx context.Context,
@@ -806,6 +823,7 @@ type WorkspaceRepository interface {
 type ListVisibleHomepageSpacesParams struct {
 	ViewerUserID        string
 	ViewerPlatformAdmin bool
+	IncludeAllReadable  bool
 	CategoryID          string
 	Limit               int
 	Offset              int

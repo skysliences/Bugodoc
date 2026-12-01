@@ -20,6 +20,7 @@ type ReaderPageService struct {
 }
 
 type readerTreeNode struct {
+	Locked                      bool
 	CreateRestricted            bool
 	DeleteRestricted            bool
 	ImportedOriginalDownloadURL string
@@ -218,7 +219,7 @@ func (s *ReaderPageService) BuildPage(
 		return ReaderPageViewModel{}, ErrDocumentNotFound
 	}
 
-	tree, err := s.loadTree(ctx, normalizedSpaceID, normalizedViewerUserID, space)
+	tree, err := s.loadTree(ctx, normalizedSpaceID, normalizedViewerUserID, space, false)
 	if err != nil {
 		return ReaderPageViewModel{}, err
 	}
@@ -304,6 +305,15 @@ func (s *ReaderPageService) BuildSpaceContext(
 	spaceID string,
 	viewerUserID string,
 ) (ReaderSpaceViewModel, []ReaderTreeNodeViewModel, error) {
+	return s.buildSpaceContext(ctx, spaceID, viewerUserID, false)
+}
+
+// BuildDocumentCatalog applies per-document read access and returns data for API clients.
+func (s *ReaderPageService) BuildDocumentCatalog(ctx context.Context, spaceID, viewerUserID string) (ReaderSpaceViewModel, []ReaderTreeNodeViewModel, error) {
+	return s.buildSpaceContext(ctx, spaceID, viewerUserID, true)
+}
+
+func (s *ReaderPageService) buildSpaceContext(ctx context.Context, spaceID, viewerUserID string, catalog bool) (ReaderSpaceViewModel, []ReaderTreeNodeViewModel, error) {
 	if s == nil || s.readerPageRepo == nil || s.visibilityService == nil {
 		return ReaderSpaceViewModel{}, nil, errors.New("reader page service dependencies are nil")
 	}
@@ -319,7 +329,7 @@ func (s *ReaderPageService) BuildSpaceContext(
 		return ReaderSpaceViewModel{}, nil, err
 	}
 
-	tree, err := s.loadTree(ctx, normalizedSpaceID, normalizedViewerUserID, space)
+	tree, err := s.loadTree(ctx, normalizedSpaceID, normalizedViewerUserID, space, catalog)
 	if err != nil {
 		return ReaderSpaceViewModel{}, nil, err
 	}
@@ -410,7 +420,7 @@ func visibleReaderTreeRows(rows []repository.ReaderPageTreeNodeRecord) []reposit
 
 func (s *ReaderPageService) loadTree(
 	ctx context.Context,
-	spaceID, viewerUserID string, originalFileScope *models.Space,
+	spaceID, viewerUserID string, originalFileScope *models.Space, catalog bool,
 ) ([]ReaderTreeNodeViewModel, error) {
 	rows, err := s.readerPageRepo.ListTreeNodesBySpaceID(ctx, spaceID)
 	if err != nil {
@@ -428,6 +438,12 @@ func (s *ReaderPageService) loadTree(
 
 	restricted := readerDeleteRestrictions(rows, permissions)
 	rows = visibleReaderTreeRows(rows)
+	if catalog {
+		rows, err = s.visibilityService.filterReadableCatalogRows(ctx, originalFileScope, viewerUserID, rows, canReview)
+		if err != nil {
+			return nil, err
+		}
+	}
 	treeNodes := make(map[string]*readerTreeNode, len(rows))
 	originalFiles := make(map[string]models.Visibility)
 	for _, row := range rows {
@@ -436,7 +452,7 @@ func (s *ReaderPageService) loadTree(
 			continue
 		}
 		documentID := normalizeReaderOptionalString(row.DocumentID)
-		if !canReview && documentID != nil && permissions[*documentID].AccessDenied {
+		if !catalog && !canReview && documentID != nil && permissions[*documentID].AccessDenied {
 			continue
 		}
 		readerSlug := normalizeReaderOptionalString(row.ReaderSlug)
@@ -444,13 +460,14 @@ func (s *ReaderPageService) loadTree(
 		documentVisibility := normalizeReaderDocumentVisibility(row.Type, row.DocumentVisibility)
 		documentFormat := normalizeReaderTreeDocumentFormat(row.Type, row.DocumentFormat)
 		if row.ImportedFileKind == models.ImportedFileKindUnsupported {
-			if originalFileScope != nil && documentID != nil && documentVisibility != nil {
+			if !catalog && originalFileScope != nil && documentID != nil && documentVisibility != nil {
 				originalFiles[*documentID] = *documentVisibility
 			}
 			documentVisibility, documentFormat, readerSlug, documentPath = nil, nil, nil, nil
 		}
 		p := permissions[normalizeReaderString(documentID)]
 		treeNodes[nodeID] = &readerTreeNode{
+			Locked:           catalog && row.PasswordProtected,
 			CreateRestricted: p.AccessDenied || p.Role == models.RoleReader,
 			DeleteRestricted: restricted[nodeID],
 			ID:               nodeID,
@@ -469,7 +486,7 @@ func (s *ReaderPageService) loadTree(
 	}
 
 	var urls map[string]string
-	if originalFileScope != nil {
+	if !catalog && originalFileScope != nil {
 		urls, err = s.visibilityService.ImportedOriginalDownloadURLs(ctx, spaceID, originalFileScope.OwnerUserID, viewerUserID, originalFileScope.Visibility, originalFiles)
 		if err != nil {
 			return nil, err
@@ -530,6 +547,7 @@ func mapReaderTreeNodes(nodes []*readerTreeNode) []ReaderTreeNodeViewModel {
 			continue
 		}
 		items = append(items, ReaderTreeNodeViewModel{
+			Locked:                      node.Locked,
 			DeleteRestricted:            node.DeleteRestricted,
 			CreateRestricted:            node.CreateRestricted,
 			ImportedOriginalDownloadURL: node.ImportedOriginalDownloadURL,

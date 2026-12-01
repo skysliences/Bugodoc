@@ -46,7 +46,8 @@ describe("AdminProfilePage", () => {
         getProfile,
         updateProfile,
         updatePassword,
-        uploadAvatar
+        uploadAvatar,
+        listApiKeys: vi.fn().mockResolvedValue({ items: [] })
       }
     } as unknown as DataGateway;
 
@@ -87,7 +88,8 @@ describe("AdminProfilePage", () => {
         getProfile,
         updateProfile,
         updatePassword,
-        uploadAvatar
+        uploadAvatar,
+        listApiKeys: vi.fn().mockResolvedValue({ items: [] })
       }
     } as unknown as DataGateway;
 
@@ -109,5 +111,58 @@ describe("AdminProfilePage", () => {
       });
     });
     expect(showToastMock).toHaveBeenCalledWith("密码修改成功", "success");
+  });
+
+  it("allows a normal user to create, copy, and revoke a scoped API key", async () => {
+    const profile: AdminProfile = {
+      userId: "user-3",
+      email: "user3@example.com",
+      name: "普通用户",
+      avatarUrl: "",
+      roles: [],
+      createdAt: "2026-04-05T00:00:00Z",
+      updatedAt: "2026-04-05T00:00:00Z"
+    };
+    const createApiKey = vi.fn().mockResolvedValue({
+      key: {
+        id: "key-1",
+        name: "同步脚本",
+        scopes: ["documents:read"],
+        createdAt: "2026-04-05T00:00:00Z",
+        lastUsedAt: null
+      },
+      token: "test-api-key"
+    });
+    const revokeApiKey = vi.fn().mockResolvedValue(undefined);
+    const dataGateway = {
+      auth: { listPasskeys: vi.fn().mockResolvedValue({ enabled: false, passkeys: [] }) },
+      admin: {
+        getProfile: vi.fn().mockResolvedValue(profile),
+        listApiKeys: vi.fn().mockResolvedValue({ items: [] }),
+        createApiKey,
+        revokeApiKey
+      }
+    } as unknown as DataGateway;
+    const user = userEvent.setup();
+    render(<AdminProfilePage dataGateway={dataGateway} />);
+
+    await user.type(await screen.findByRole("textbox", { name: "密钥名称" }), " 同步脚本 ");
+    const createButton = screen.getByRole("button", { name: "创建 API 密钥" });
+    expect(createButton).toBeDisabled();
+    await user.click(screen.getByRole("checkbox", { name: "读取和搜索" }));
+    await user.click(createButton);
+    expect(await screen.findByRole("textbox", { name: "新 API 密钥" })).toHaveValue("test-api-key");
+    expect(createApiKey).toHaveBeenCalledWith({ name: "同步脚本", scopes: ["documents:read"] });
+
+    await user.click(screen.getByRole("button", { name: "复制密钥" }));
+    expect(await navigator.clipboard.readText()).toBe("test-api-key");
+    await user.click(screen.getByRole("button", { name: "完成" }));
+    expect(screen.queryByRole("textbox", { name: "新 API 密钥" })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "撤销 API 密钥 同步脚本" }));
+    expect(revokeApiKey).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "确认撤销" }));
+    await screen.findByText("尚未创建 API 密钥。");
+    expect(revokeApiKey).toHaveBeenCalledWith("key-1");
   });
 });

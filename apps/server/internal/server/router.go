@@ -154,6 +154,8 @@ func newRouter(
 	// ---- 基础服务与页面 Handler 装配 ----
 	// authService 是鉴权基石，后续 API/后台中间件都会复用。
 	authService := service.NewAuthService(userRepo, userSessionRepo, cfg.JWT, repository.NewAuthMFARepository(db))
+	documentAPIKeys := service.NewDocumentAPIKeyService(repository.NewDocumentAPIKeyRepository(db), authService)
+	documentAPIKeyHandler := handler.NewDocumentAPIKeyHandler(documentAPIKeys)
 	emailConfigService := service.NewEmailConfigService(systemConfigRepo)
 	passwordResetService := service.NewPasswordResetService(
 		userRepo,
@@ -314,6 +316,8 @@ func newRouter(
 	workspaceHandler.SetCollaborationService(collaborationService)
 	documentPasswordHandler := handler.NewDocumentPasswordHandler(authService, documentPasswords, readerRenderCache)
 	workspaceHandler.SetDocumentPasswords(documentPasswords)
+	documentAPIHandler := handler.NewDocumentAPIHandler(workspaceHandler, documentAPIKeys)
+	documentAPIHandler.SetCatalogServices(readerPageService, homeSearchService)
 	readerPageHandler.SetDocumentPasswords(documentPasswords)
 	workspaceDocumentShareHandler := handler.NewWorkspaceDocumentShareHandler(workspaceHandler, documentShareService)
 	documentSharePageHandler := handler.NewDocumentSharePageHandler(
@@ -340,6 +344,7 @@ func newRouter(
 	router.GET("/sitemap.xml", sitemapHandler.Sitemap)
 	// 首页：服务端渲染（SEO 主入口）。
 	router.GET("/", homeHandler.Home)
+	router.GET("/api-docs", homeHandler.APIDocs)
 	router.POST("/spaces", homeHandler.CreateSpace)
 	router.GET("/space-covers/:spaceId", accessHandler.GetSpaceTitleCover)
 	// 分类探索页：服务端渲染分类导航与分类空间列表。
@@ -373,6 +378,40 @@ func newRouter(
 	{
 		// 健康检查：用于容器探活与基础可用性监控。
 		api.GET("/healthz", handler.Health)
+
+		// API keys are only accepted by the explicitly scoped document routes.
+		documentAPI := api.Group("/v1", response.PreserveHTTPErrorStatus)
+		readScope := documentAPIHandler.RequireScope(service.DocumentAPIKeyScopeRead)
+		manageScope := documentAPIHandler.RequireScope(service.DocumentAPIKeyScopeManage)
+		filesScope := documentAPIHandler.RequireScope(service.DocumentAPIKeyScopeFiles)
+		exportScope := documentAPIHandler.RequireScope(service.DocumentAPIKeyScopeExport)
+		updateScope := documentAPIHandler.RequireScope(service.DocumentAPIKeyScopeUpdate)
+		unlocked := documentAPIHandler.RequireUnlocked
+		documentAPI.GET("/spaces", documentAPIHandler.ListSpaces)
+		documentAPI.GET("/spaces/:spaceId/tree", documentAPIHandler.GetSpaceTree)
+		documentAPI.GET("/documents/search", documentAPIHandler.SearchDocuments)
+		documentAPI.GET("/documents/:docId", documentAPIHandler.GetDocument)
+		documentAPI.GET("/documents/:docId/download", documentAPIHandler.DownloadDocument)
+		documentAPI.GET("/document-templates", readScope, documentTemplateHandler.ListTemplates)
+		documentAPI.POST("/spaces/:spaceId/documents", documentAPIHandler.Create)
+		documentAPI.POST("/spaces/:spaceId/folders", manageScope, documentAPIHandler.CreateFolder)
+		documentAPI.POST("/spaces/:spaceId/imports", filesScope, documentAPIHandler.ImportFiles)
+		documentAPI.PATCH("/nodes/:nodeId", manageScope, documentAPIHandler.UpdateNode)
+		documentAPI.POST("/nodes/:nodeId/move", manageScope, documentAPIHandler.MoveNode)
+		documentAPI.DELETE("/nodes/:nodeId", manageScope, documentAPIHandler.DeleteNode)
+		documentAPI.PATCH("/documents/:docId/identifier", manageScope, documentAPIHandler.UpdateIdentifier)
+		documentAPI.PUT("/documents/:docId", documentAPIHandler.Update)
+		documentAPI.POST("/documents/:docId/append", documentAPIHandler.Append)
+		documentAPI.PUT("/documents/:docId/source", filesScope, documentAPIHandler.ReplaceSource)
+		documentAPI.GET("/documents/:docId/revisions", readScope, unlocked, documentAPIHandler.ListRevisions)
+		documentAPI.GET("/documents/:docId/revisions/:revisionId", readScope, unlocked, documentAPIHandler.GetRevision)
+		documentAPI.GET("/documents/:docId/revisions/:revisionId/download", exportScope, documentAPIHandler.DownloadRevision)
+		documentAPI.POST("/documents/:docId/revisions/:revisionId/restore", updateScope, documentAPIHandler.RestoreTextRevision)
+		documentAPI.POST("/documents/:docId/revisions/:revisionId/restore-source", filesScope, documentAPIHandler.RestoreSourceRevision)
+		documentAPI.GET("/documents/:docId/attachments", readScope, unlocked, workspaceHandler.ListDocumentAttachments)
+		documentAPI.POST("/documents/:docId/attachments", filesScope, workspaceHandler.RequireDocumentWrite, unlocked, documentAPIHandler.UploadAttachment)
+		documentAPI.DELETE("/documents/:docId/attachments/:attachmentId", filesScope, workspaceHandler.RequireDocumentWrite, unlocked, workspaceHandler.DeleteDocumentAttachment)
+		documentAPI.GET("/documents/:docId/attachments/:attachmentId/download", exportScope, documentAPIHandler.DownloadAttachment)
 
 		// ---- 认证与会话 API ----
 		// 注册策略独立成服务，便于从系统配置动态控制开放注册。
@@ -759,6 +798,9 @@ func newRouter(
 			adminAPI.PATCH("/profile", adminProfileHandler.UpdateProfile)
 			adminAPI.PUT("/profile/password", adminProfileHandler.UpdatePassword)
 			adminAPI.POST("/profile/avatar", adminProfileHandler.UploadAvatar)
+			adminAPI.GET("/me/api-keys", documentAPIKeyHandler.List)
+			adminAPI.POST("/me/api-keys", documentAPIKeyHandler.Create)
+			adminAPI.DELETE("/me/api-keys/:keyId", documentAPIKeyHandler.Revoke)
 			// 签发高风险操作一次性 token（例如删除/封禁/配置变更前置校验）。
 			adminAPI.POST("/operation-tokens", adminOperationTokenHandler.Issue)
 

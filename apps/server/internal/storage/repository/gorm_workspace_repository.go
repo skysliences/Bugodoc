@@ -10,9 +10,13 @@ import (
 
 	"github.com/lifei6671/plaindoc/apps/server/internal/storage/models"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var ErrExpectedLeafFile = errors.New("expected a file without child nodes")
+
+// MySQL stores both Markdown bodies and revisions in MEDIUMTEXT columns.
+const mysqlMarkdownMaxBytes = (1 << 24) - 1
 
 type gormWorkspaceRepository struct {
 	db                 *gorm.DB
@@ -549,6 +553,11 @@ func (r *gormWorkspaceRepository) UpdateNode(
 
 	spaceID := strings.TrimSpace(params.TouchSpace)
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if parentID, ok := updateValues[models.NodeColumns.ParentNodeID].(string); ok && parentID != "" {
+			if err := ensureWorkspaceMoveParentPathValid(tx, spaceID, nodeID, parentID); err != nil {
+				return err
+			}
+		}
 		updateTx := tx.Model(&models.Node{}).
 			Where(qualifiedColumn("", models.NodeColumns.NodeID)+" = ?", nodeID).
 			Updates(updateValues)
@@ -717,6 +726,25 @@ func (r *gormWorkspaceRepository) DeleteNode(
 	touchedAt time.Time,
 	leafOnly bool,
 ) (bool, error) {
+	return r.deleteNode(ctx, nodeID, touchSpace, touchedAt, leafOnly, nil)
+}
+
+func (r *gormWorkspaceRepository) DeleteNodeWithPolicy(
+	ctx context.Context,
+	nodeID, touchSpace string,
+	touchedAt time.Time,
+	policy WorkspaceNodeDeletePolicy,
+) (bool, error) {
+	return r.deleteNode(ctx, nodeID, touchSpace, touchedAt, false, &policy)
+}
+
+func (r *gormWorkspaceRepository) deleteNode(
+	ctx context.Context,
+	nodeID, touchSpace string,
+	touchedAt time.Time,
+	leafOnly bool,
+	policy *WorkspaceNodeDeletePolicy,
+) (bool, error) {
 	if r == nil || r.db == nil {
 		return false, fmt.Errorf("workspace repository db is nil")
 	}
@@ -737,6 +765,14 @@ func (r *gormWorkspaceRepository) DeleteNode(
 		}
 		if leafOnly && (scope.Root.Type != models.NodeTypeDoc || len(scope.NodeIDs) != 1) {
 			return ErrExpectedLeafFile
+		}
+		if policy != nil {
+			if policy.RequireNoChildren && len(scope.NodeIDs) != 1 {
+				return ErrWorkspaceNodeHasChildren
+			}
+			if err := checkWorkspaceDeleteDocumentPasswords(tx, scope.DocumentIDs, *policy); err != nil {
+				return err
+			}
 		}
 		if _, err := DeleteDocumentsCascadeInTx(tx, scope.DocumentIDs); err != nil {
 			return err
@@ -785,10 +821,45 @@ func (r *gormWorkspaceRepository) DeleteNode(
 	return true, nil
 }
 
+func checkWorkspaceDeleteDocumentPasswords(tx *gorm.DB, documentIDs []string, policy WorkspaceNodeDeletePolicy) error {
+	if len(documentIDs) == 0 {
+		return nil
+	}
+	// Serialize new document locks via the password table's document foreign key.
+	var documents []models.Document
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Select(models.DocumentColumns.DocumentID).
+		Where(models.DocumentColumns.DocumentID+" IN ?", documentIDs).
+		Find(&documents).Error; err != nil {
+		return err
+	}
+	var passwords []models.DocumentPassword
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Select(models.DocumentPasswordColumns.DocumentID, models.DocumentPasswordColumns.Generation).
+		Where(models.DocumentPasswordColumns.DocumentID+" IN ?", documentIDs).
+		Find(&passwords).Error; err != nil {
+		return err
+	}
+	for _, password := range passwords {
+		if password.DocumentID != policy.AuthorizedDocumentID || password.Generation != policy.AuthorizedPasswordGeneration {
+			return ErrWorkspaceDeleteDocumentLocked
+		}
+	}
+	return nil
+}
+
 func (r *gormWorkspaceRepository) GetDocumentByDocumentID(
 	ctx context.Context,
 	documentID string,
 ) (*WorkspaceDocumentRecord, error) {
+	return r.getWorkspaceDocument(ctx, documentID, false)
+}
+
+func (r *gormWorkspaceRepository) GetDocumentIncludingImportedOriginal(ctx context.Context, documentID string) (*WorkspaceDocumentRecord, error) {
+	return r.getWorkspaceDocument(ctx, documentID, true)
+}
+
+func (r *gormWorkspaceRepository) getWorkspaceDocument(ctx context.Context, documentID string, includeImportedOriginal bool) (*WorkspaceDocumentRecord, error) {
 	if r == nil || r.db == nil {
 		return nil, fmt.Errorf("workspace repository db is nil")
 	}
@@ -815,7 +886,7 @@ func (r *gormWorkspaceRepository) GetDocumentByDocumentID(
 	}
 
 	var row documentRow
-	if err := r.db.WithContext(ctx).
+	query := r.db.WithContext(ctx).
 		Table(tableWithAlias(models.Document{}, "d")).
 		Select(selectColumns(
 			qualifiedColumn("d", models.DocumentColumns.DocumentID),
@@ -838,9 +909,11 @@ func (r *gormWorkspaceRepository) GetDocumentByDocumentID(
 			qualifiedColumn("n", models.NodeColumns.SpaceID)+" AS space_id",
 		)).
 		Joins("JOIN "+tableName(models.Node{})+" AS n ON "+qualifiedColumn("n", models.NodeColumns.NodeID)+" = "+qualifiedColumn("d", models.DocumentColumns.NodeID)).
-		Where(qualifiedColumn("d", models.DocumentColumns.DocumentID)+" = ?", strings.TrimSpace(documentID)).
-		Where(qualifiedColumn("n", models.NodeColumns.ImportedFileKind)+" <> ?", models.ImportedFileKindUnsupported).
-		Take(&row).Error; err != nil {
+		Where(qualifiedColumn("d", models.DocumentColumns.DocumentID)+" = ?", strings.TrimSpace(documentID))
+	if !includeImportedOriginal {
+		query = query.Where(qualifiedColumn("n", models.NodeColumns.ImportedFileKind)+" <> ?", models.ImportedFileKindUnsupported)
+	}
+	if err := query.Take(&row).Error; err != nil {
 		return nil, err
 	}
 
@@ -983,6 +1056,9 @@ func (r *gormWorkspaceRepository) SaveDocument(
 	if documentID == "" || params.BaseVersion <= 0 {
 		return false, nil
 	}
+	if r.db.Dialector.Name() == "mysql" && len(params.ContentMD) > mysqlMarkdownMaxBytes {
+		return false, ErrWorkspaceDocumentContentTooLarge
+	}
 
 	touchedAt := params.TouchedAt
 	if touchedAt.IsZero() {
@@ -995,16 +1071,17 @@ func (r *gormWorkspaceRepository) SaveDocument(
 	saved := false
 
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		updateResult := tx.Model(&models.Document{}).
+		updateQuery := tx.Model(&models.Document{}).
 			Where(qualifiedColumn("", models.DocumentColumns.DocumentID)+" = ?", documentID).
-			Where(qualifiedColumn("", models.DocumentColumns.Version)+" = ?", params.BaseVersion).
-			Updates(map[string]any{
-				models.DocumentColumns.ContentMD:       params.ContentMD,
-				models.DocumentColumns.Version:         params.NextVersion,
-				models.DocumentColumns.ContentVersion:  params.NextVersion,
-				models.DocumentColumns.UpdatedByUserID: actorUserID,
-				models.DocumentColumns.UpdatedAt:       touchedAt,
-			})
+			Where(qualifiedColumn("", models.DocumentColumns.Version)+" = ?", params.BaseVersion)
+		updateQuery = withWorkspacePasswordGeneration(tx, updateQuery, documentID, params.PasswordGeneration)
+		updateResult := updateQuery.Updates(map[string]any{
+			models.DocumentColumns.ContentMD:       params.ContentMD,
+			models.DocumentColumns.Version:         params.NextVersion,
+			models.DocumentColumns.ContentVersion:  params.NextVersion,
+			models.DocumentColumns.UpdatedByUserID: actorUserID,
+			models.DocumentColumns.UpdatedAt:       touchedAt,
+		})
 		if updateResult.Error != nil {
 			return updateResult.Error
 		}
@@ -1083,22 +1160,23 @@ func (r *gormWorkspaceRepository) SaveOfficeDocument(
 	saved := false
 
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		updateResult := tx.Model(&models.Document{}).
+		updateQuery := tx.Model(&models.Document{}).
 			Where(qualifiedColumn("", models.DocumentColumns.DocumentID)+" = ?", documentID).
-			Where(qualifiedColumn("", models.DocumentColumns.ContentVersion)+" = ?", params.BaseContentVersion).
-			Updates(map[string]any{
-				models.DocumentColumns.Version:         nextVersion,
-				models.DocumentColumns.ContentVersion:  nextContentVersion,
-				models.DocumentColumns.ContentMD:       "",
-				models.DocumentColumns.SourceBlobID:    sourceBlobID,
-				models.DocumentColumns.SourceFileName:  trimOptionalString(pointerString(params.SourceFileName)),
-				models.DocumentColumns.SourceMimeType:  trimOptionalString(pointerString(params.SourceMimeType)),
-				models.DocumentColumns.RenderStatus:    models.DocumentRenderStatusPending,
-				models.DocumentColumns.RenderError:     "",
-				models.DocumentColumns.RenderedAt:      nil,
-				models.DocumentColumns.UpdatedByUserID: trimOptionalString(pointerString(actorUserID)),
-				models.DocumentColumns.UpdatedAt:       touchedAt,
-			})
+			Where(qualifiedColumn("", models.DocumentColumns.ContentVersion)+" = ?", params.BaseContentVersion)
+		updateQuery = withWorkspacePasswordGeneration(tx, updateQuery, documentID, params.PasswordGeneration)
+		updateResult := updateQuery.Updates(map[string]any{
+			models.DocumentColumns.Version:         nextVersion,
+			models.DocumentColumns.ContentVersion:  nextContentVersion,
+			models.DocumentColumns.ContentMD:       "",
+			models.DocumentColumns.SourceBlobID:    sourceBlobID,
+			models.DocumentColumns.SourceFileName:  trimOptionalString(pointerString(params.SourceFileName)),
+			models.DocumentColumns.SourceMimeType:  trimOptionalString(pointerString(params.SourceMimeType)),
+			models.DocumentColumns.RenderStatus:    models.DocumentRenderStatusPending,
+			models.DocumentColumns.RenderError:     "",
+			models.DocumentColumns.RenderedAt:      nil,
+			models.DocumentColumns.UpdatedByUserID: trimOptionalString(pointerString(actorUserID)),
+			models.DocumentColumns.UpdatedAt:       touchedAt,
+		})
 		if updateResult.Error != nil {
 			return updateResult.Error
 		}

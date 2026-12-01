@@ -471,7 +471,7 @@ func (s *DocumentShareService) BuildReaderPageByRouteKey(
 		return DocumentSharePageResult{}, ErrDocumentShareNotFound
 	}
 
-	tree, err := readerSvc.loadTree(ctx, spaceID, viewerID, nil)
+	tree, err := readerSvc.loadTree(ctx, spaceID, viewerID, nil, false)
 	if err != nil {
 		return DocumentSharePageResult{}, err
 	}

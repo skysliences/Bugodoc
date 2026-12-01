@@ -350,6 +350,131 @@
 19. `POST /api/spaces/:spaceId/imports`
 20. `GET /api/docs/:docId/imported-original`
 
+#### 文档 API v1
+
+官网的 `/api-docs` 公开展示认证说明、接口参数和 curl 示例。页面由 Go 模板渲染，接口条目维护在 `apps/server/internal/server/view/api_docs_catalog.go`。修改 `/api/v1` 时同步更新对应条目，路由回归测试会核对文档与实际接口覆盖范围。
+
+登录后打开「个人设置 → API 密钥」，为自动化单独选择需要的权限。请求使用 `Authorization: Bearer <API 密钥>`。API 逐次检查账号状态、登录 IP 白名单、密钥权限和用户当前的空间或文档权限。个人密钥适用于以下 `/api/v1` 路由，密钥管理使用登录会话。
+
+| 密钥权限 | 可调用的操作 |
+| --- | --- |
+| `documents:read` | 列出空间和目录，搜索文档，读取文档和历史元数据，列出模板及附件；读取正文另需文档的复制权限。 |
+| `documents:create` | 新建 Markdown；与 `documents:files` 同时授予时可新建空白 Word 或 Excel。 |
+| `documents:update` | 覆盖、追加或恢复 Markdown 与纯文本正文。 |
+| `documents:manage` | 新建目录，改名、移动、排序、删除节点，更改文档阅读标识。 |
+| `documents:files` | 导入文件，替换或恢复源文件，上传和删除附件。 |
+| `documents:export` | 下载文档、历史版本和附件；下载另需文档的导出权限。 |
+
+JSON 请求使用 `Content-Type: application/json`，请求体最大 8 MiB。上传使用 `multipart/form-data`。JSON 响应为 `{ code, message, requestId, data }`，成功时 `code` 为 `0`。密钥无效返回 HTTP 401，权限不足或缺少文档密码返回 403，参数或密码错误返回 400，资源不存在返回 404，冲突返回 409，体积超限可返回 413，正文类型不符返回 415，密码尝试限流返回 429。
+
+加锁文档的正文、修订、文件与附件操作使用 `X-Document-Password` 请求头。覆盖和追加正文也接受 JSON 字段 `documentPassword`，同时给出时优先使用该字段。只读取文档元数据可直接查看 `locked` 标记。加锁文档暂不出现在搜索结果中。递归删除遇到加锁文档会中止，单独删除时可验证密码。
+
+下面的路由省略共同前缀 `/api/v1`。使用空间 ID、节点 ID、文档 ID 和修订 ID 作为对应参数。目录返回的 `id` 是节点 ID，`documentId` 是文档 ID。文档详情返回 `nodeId` 和 `docId`。阅读标识用于页面链接。
+
+##### 查找和读取文档
+
+| 方法与路径 | 权限 | 参数 | 成功响应中的 `data` |
+| --- | --- | --- | --- |
+| `GET /spaces` | `documents:read` | 查询 `page`、`pageSize`。 | `{ items, pagination }`，每项包含 `id`、`name`、`visibility`、`updatedAt`。 |
+| `GET /spaces/:spaceId/tree` | `documents:read` | 空间 ID。 | `{ space, items }`，`items` 是经权限过滤的树，包含 `id`、`title`、`type`、`sort`、`children`，文档节点带 `documentId`。 |
+| `GET /documents/search` | `documents:read` | 查询 `q` 必填，1–200 个字符，可选 `page`、`pageSize`。 | `{ items, pagination }`，跨空间返回命中项的文档 ID、空间、标题、阅读标识和更新时间。 |
+| `GET /documents/:docId` | `documents:read` | 查询 `includeContent` 默认为 `false`。 | `docId`、`nodeId`、`spaceId`、`title`、文件类型、`version`、`contentVersion`、`locked`、`canCopy`、`canExport` 等。设置 `includeContent=true` 后，在满足复制和密码权限时返回 `contentMd`，或返回已生成的 Office 预览 `contentHtml`。 |
+| `GET /document-templates` | `documents:read` | 可选 `sceneKey`、`keyword`、`page`、`pageSize`。 | `{ items, pagination }`，返回已启用模板的 `templateId`、名称和说明。 |
+
+以上分页从第 1 页开始，`pageSize` 默认 20，最多 100，`pagination` 包含 `page`、`pageSize`、`total`。原文件节点通过 `importedFileKind` 区分 `text`、`image` 或 `unsupported`。图片和保留的原文件可通过下载接口读取原始字节。没有可用文本正文时，`includeContent=true` 返回 400。
+
+##### 新建、导入与管理目录
+
+| 方法与路径 | 权限 | 参数 | 成功响应中的 `data` |
+| --- | --- | --- | --- |
+| `POST /spaces/:spaceId/documents` | `documents:create` | JSON `title` 必填，最多 255 个字符。可选 `parentId`、`documentIdentifier`、`format`。默认 `markdown`，可用 `templateId` 选择模板，显式 `contentMd` 优先。 | HTTP 201，`{ nodeId, docId, version }`，初始版本为 1。 |
+| `POST /spaces/:spaceId/folders` | `documents:manage` | JSON `title` 必填，最多 255 个字符，可选 `parentId`。 | HTTP 201，`{ nodeId }`。 |
+| `POST /spaces/:spaceId/imports` | `documents:files` | 表单 `files` 可重复，也接受单文件字段 `file`。可选 `parentId`（兼容 `targetNodeId`）、`autoExtractTitle` 和 `folderManifest`。 | `{ totalCount, successCount, failedCount, items, failureItems, createdNodes }`。HTTP 200 表示请求已处理，可通过逐项状态判断部分失败。 |
+| `PATCH /nodes/:nodeId` | `documents:manage` | JSON `title`、`parentId`、`sort` 至少提供一个。`parentId: null` 或空字符串移动到根目录，`sort` 为非负整数。 | `{}`。 |
+| `POST /nodes/:nodeId/move` | `documents:manage` | JSON `targetIndex` 必填，为从 0 开始的非负同级索引。可选 `targetParentId`，省略或设为 `null` 时移动到根目录。 | `{}`。 |
+| `DELETE /nodes/:nodeId` | `documents:manage` | 查询参数 `recursive` 默认 `false`。单独删除锁定文档需提供密码。 | `{}`。非空节点需显式传入 `recursive=true`，否则返回 409。 |
+| `PATCH /documents/:docId/identifier` | `documents:manage` | JSON `identifier`，传 `null` 或空字符串可恢复系统标识。 | `{ documentId, identifier?, readerUrl }`。 |
+
+新建或导入时省略 `parentId` 会使用空间根目录。文档阅读标识同空间内唯一，最长 80 个字符，自动转为小写，允许字母、数字、点和连字符，首尾为字母或数字，并避开 `admin` 等保留词。
+
+`format` 也可设为 `docx` 或 `xlsx` 以新建空白 Word 或 Excel，需启用 ONLYOFFICE，并同时授予 `documents:create` 与 `documents:files`。请求还可设置父节点或阅读标识。PDF、PPT、图片和其他文件走导入接口。启用 ONLYOFFICE 时，可识别的 Word、Excel 和 PDF 保留为原生文档。关闭 ONLYOFFICE 时，成功转换的 Word 和 Excel 会生成 Markdown。图片及无法预览的原文件保留原始字节。
+
+`folderManifest` 是 JSON 字符串，包含与 `files` 顺序一一对应的 `paths` 和可选的目录列表 `directories`，路径须包含共同的上传根目录。每次最多 200 个上传文件，每个 32 MiB，multipart 请求体上限 160 MiB，ZIP 展开数据上限 128 MiB。导入结果中保留的原文件也具有 `createdNodes[].documentId` 和 `items[].createdDocumentId`，可直接用于查询或下载。
+
+##### 正文、源文件与历史版本
+
+| 方法与路径 | 权限 | 参数 | 成功响应中的 `data` |
+| --- | --- | --- | --- |
+| `PUT /documents/:docId` | `documents:update` | JSON `baseVersion` 和 `contentMd` 必填。覆盖 Markdown 或纯文本，空字符串清空正文。 | `{ docId, version, updatedAt }`。 |
+| `POST /documents/:docId/append` | `documents:update` | JSON `baseVersion` 和非空 `contentMd` 必填。将内容原样接到末尾，需要换行时显式传入 `\n` 或 `\n\n`。 | `{ docId, version, updatedAt }`。 |
+| `PUT /documents/:docId/source` | `documents:files` | 表单 `file` 与正整数 `baseContentVersion` 必填。文件最多 32 MiB。 | `{ docId, version, contentVersion, fileName, updatedAt }`。 |
+| `GET /documents/:docId/revisions` | `documents:read` | 查询 `page`、`pageSize`，默认第 1 页、30 条，最多每页 100 条。 | `{ items, page, pageSize }`。每条含修订 ID、版本号、基础版本、格式、编辑者和时间，文件修订也包含文件名及 MIME 类型。 |
+| `GET /documents/:docId/revisions/:revisionId` | `documents:read` | 查询 `includeContent` 默认 `false`。 | 修订元数据。对有复制权限的用户，文本修订可用 `includeContent=true` 返回 `contentMd`；文件修订返回 `file` 元数据。 |
+| `POST /documents/:docId/revisions/:revisionId/restore` | `documents:update` | JSON `baseVersion`。从 Markdown 或纯文本修订恢复正文。 | `{ docId, version, updatedAt }`。 |
+| `POST /documents/:docId/revisions/:revisionId/restore-source` | `documents:files` | JSON `baseContentVersion`。使用同一文档的文件修订恢复源文件。 | `{ docId, version, contentVersion, fileName, updatedAt }`。 |
+
+替换源文件时，原生 Word、Excel、PDF 必须保持文档格式，导入的图片、PPT 及其他保留原文件须使用相同扩展名。覆盖、追加、替换和恢复都会创建新修订。文本写入使用最近一次查询或成功响应中的 `version`，源文件写入使用 `contentVersion`。版本不匹配时，服务返回 409 和 `data.currentVersion` 或 `data.currentContentVersion`，本次写入不会提交。使用 MySQL 时，追加结果超过 `MEDIUMTEXT` 的 16,777,215 字节上限也会返回 413。
+
+##### 附件和下载
+
+| 方法与路径 | 权限 | 参数 | 成功响应 |
+| --- | --- | --- | --- |
+| `GET /documents/:docId/download` | `documents:export` | 文档 ID 和必要的密码。 | Markdown 或纯文本、Office 源文件、图片或导入原文件。 |
+| `GET /documents/:docId/revisions/:revisionId/download` | `documents:export` | 文档 ID、修订 ID 和必要的密码。 | 该版本的正文文件或源文件。 |
+| `GET /documents/:docId/attachments` | `documents:read` | 文档 ID 和必要的密码。 | `data.items`，含 `attachmentId`、文件名、MIME 类型、字节数及预览信息。 |
+| `POST /documents/:docId/attachments` | `documents:files` | 表单 `file` 必填，最多 100 MiB。 | `data` 为附件信息。 |
+| `DELETE /documents/:docId/attachments/:attachmentId` | `documents:files` | 文档和附件 ID 以及必要的密码。执行逻辑删除。 | `data` 为 `{}`。 |
+| `GET /documents/:docId/attachments/:attachmentId/download` | `documents:export` | 文档和附件 ID 以及必要的密码。 | 附件文件。 |
+
+本地下载直接返回字节流和 `Content-Disposition`。对象存储文件可返回 JSON `data.downloadUrl`；客户端随后单独请求该地址，省略 Bugodoc 的 `Authorization` 和 `X-Document-Password` 请求头。导入原文件和普通文档附件都有各自的下载路径。
+
+##### 调用示例
+
+示例使用 Bash、curl 和 jq。设置 `BUGODOC_URL` 与 `BUGODOC_API_KEY`，从空间列表中取得 `SPACE_ID`，从目录或导入响应中取得待替换的 `FILE_DOC_ID`。
+
+```bash
+API="${BUGODOC_URL%/}/api/v1"
+auth=(-H "Authorization: Bearer $BUGODOC_API_KEY")
+json=(-H 'Content-Type: application/json')
+
+curl --fail-with-body -sS "${auth[@]}" "$API/spaces?page=1&pageSize=20"
+curl --fail-with-body -sS "${auth[@]}" "$API/spaces/$SPACE_ID/tree"
+
+created=$(curl --fail-with-body -sS "${auth[@]}" "${json[@]}" \
+  -X POST "$API/spaces/$SPACE_ID/documents" \
+  -d '{"title":"每日记录","contentMd":"# 今日进展"}')
+doc_id=$(jq -er '.data.docId' <<< "$created")
+version=$(jq -er '.data.version' <<< "$created")
+
+overwritten=$(curl --fail-with-body -sS "${auth[@]}" "${json[@]}" \
+  -X PUT "$API/documents/$doc_id" \
+  -d "$(jq -n --argjson v "$version" '{baseVersion:$v,contentMd:"# 今日进展\n已完成审核。"}')")
+version=$(jq -er '.data.version' <<< "$overwritten")
+
+curl --fail-with-body -sS "${auth[@]}" "${json[@]}" \
+  -X POST "$API/documents/$doc_id/append" \
+  -d "$(jq -n --argjson v "$version" '{baseVersion:$v,contentMd:"\n\n已同步给团队。"}')"
+
+file_info=$(curl --fail-with-body -sS "${auth[@]}" "$API/documents/$FILE_DOC_ID")
+content_version=$(jq -er '.data.contentVersion' <<< "$file_info")
+curl --fail-with-body -sS "${auth[@]}" -X PUT "$API/documents/$FILE_DOC_ID/source" \
+  -F "baseContentVersion=$content_version" -F 'file=@./latest.docx'
+```
+
+##### 密钥管理与迁移
+
+个人密钥管理由当前用户的有效登录会话认证。
+
+| 方法与路径 | 参数与结果 |
+| --- | --- |
+| `GET /api/admin/me/api-keys` | 返回 `{ items }`，每项包含 `id`、`name`、`scopes`、`createdAt`、`lastUsedAt`。 |
+| `POST /api/admin/me/api-keys` | 接收 `{ name, scopes }`。名称最多 64 个字符，至少选一个权限。仅本次响应返回 `{ key, token }`。 |
+| `DELETE /api/admin/me/api-keys/:keyId` | 撤销本人的密钥并返回 `{ id }`。 |
+
+迁移 0046 在 SQLite、MySQL 和 PostgreSQL 中创建 `document_api_keys`。迁移 0047 加入读取、目录管理、文件和导出权限，旧密钥继续使用原有授权。使用新权限需创建并配置相应密钥。回滚到 0046 前须处理仅持有新权限的密钥，旧表约束会阻止无法保留有效授权的回滚。服务端存储 SHA-256 摘要，创建和撤销会记录审计。撤销或管理员重置二次验证会使密钥失效，`lastUsedAt` 记录最近一次通过密钥与操作范围校验的时间。
+
+在 `apps/server` 运行 `go test ./internal/server -run '^TestRouter_DocumentAPI' -count=1` 验证接口、作用域与实时权限、密码、版本冲突、文件与附件读写。运行 `go test ./internal/storage -run '^TestMigrateDocumentAPIKeyScopesPreservesLegacyGrants$' -count=1` 验证 SQLite 的旧密钥兼容性。
+
 #### 文档查看密码
 
 1. `GET /api/docs/:docId/lock` 返回 `locked` 与 `canManage`。拥有写权限的文档创建者可用 `PUT /api/docs/:docId/lock` 设置或更换查看密码。历史文档没有创建者时，由拥有写权限的空间拥有者管理。请求体为 `{"password":"..."}`，传入 `{"password":null}` 移除密码。密码长度为 6 至 72 个 UTF-8 字节。
@@ -373,7 +498,7 @@ ONLYOFFICE 一等文档规则：
 
 1. `documents.format` 区分 `markdown/docx/xlsx/pdf`，`nodes.type` 仍只表示 `folder/doc`。
    其中 `pdf` 只能由导入产生（`POST /api/spaces/:spaceId/imports` 识别 `.pdf`），不支持在空间内新建空白 PDF；ONLYOFFICE 侧按 `documentType: "pdf"`、`fileType: "pdf"` 打开，可批注与编辑，写回同样走 callback。
-2. `SaveDocument` 仅适用于 Markdown；Office 文档必须走 ONLYOFFICE callback 写回。
+2. `SaveDocument` 用于 Markdown 正文。网页的 Office 编辑走 ONLYOFFICE callback 写回，自动化使用文档 API 替换或恢复源文件。
 3. Office 正文落在 `file_blobs`，版本快照落在 `document_file_revisions`。
 4. `VisibilityService` 按“文档可读/可写”工作，Office 与 Markdown 共用同一套权限判断。
 5. 未启用 ONLYOFFICE 时，已有 `docx` 和 `xlsx` 在阅读页与分享页使用本地预览。通过阅读权限校验后，服务复用已生成的预览，或读取当前版本的源文件生成预览。独立的复制与导出权限仍然生效。
@@ -525,7 +650,7 @@ ONLYOFFICE 一等文档规则：
 2. GORM 模型用于代码映射：`apps/server/internal/storage/models/*.go`。
 3. PostgreSQL 迁移执行器已支持 `DO $$...$$` 这类 dollar-quoted block，可用于幂等约束检查与复杂 DDL 编排；编写这类脚本时仍需保证三套迁移一致，并补回归测试。
 
-当前迁移版本到 `0014_user_identities`。
+当前迁移版本到 `0047_document_api_key_scopes`。
 
 ### 8.2 业务主链表
 
@@ -533,6 +658,7 @@ ONLYOFFICE 一等文档规则：
 | --- | --- | --- | --- |
 | `users` | 用户主体与状态 | `user_id`、`email`、`password_hash`、`status` | AuthService、AdminUserService |
 | `user_sessions` | refresh 会话状态与轮换 | `session_id`、`refresh_token_hash`、`expires_at`、`revoked_at` | AuthService（login/refresh/logout） |
+| `document_api_keys` | 个人文档写入密钥与最近使用时间 | `api_key_id`、`user_id`、`token_hash`、`can_create`、`can_update`、`mfa_generation` | DocumentAPIKeyService |
 | `user_identities` | 外部身份映射（LDAP 等） | `provider_id`、`external_id`、`login_name` | LDAP provider、Auth 映射逻辑 |
 | `spaces` | 空间元数据与治理状态 | `space_id`、`owner_user_id`、`visibility`、`status`、`category_id` | Workspace、AdminSpace、Home/Reader |
 | `space_members` | 空间成员与角色 | `space_id`、`user_id`、`role` | Workspace、AdminSpace |

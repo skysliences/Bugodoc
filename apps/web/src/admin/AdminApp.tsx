@@ -1,5 +1,6 @@
 import {
   ChevronRight,
+  CloudUpload,
   FileText,
   FolderKanban,
   History,
@@ -49,6 +50,7 @@ import { AdminDocumentImagesPage } from "./pages/AdminDocumentImagesPage";
 import { AdminDocumentTemplatesPage } from "./pages/AdminDocumentTemplatesPage";
 import { AdminThemesPage } from "./pages/AdminThemesPage";
 import { AdminSystemConfigsPage } from "./pages/AdminSystemConfigsPage";
+import { AdminBackupPage } from "./pages/AdminBackupPage";
 import { AdminAuditsPage } from "./pages/AdminAuditsPage";
 import { AdminProfilePage } from "./pages/AdminProfilePage";
 import { AdminSearchAnalyzersPage } from "./pages/AdminSearchAnalyzersPage";
@@ -67,6 +69,7 @@ type AdminMenuKey =
   | "document-templates"
   | "themes"
   | "system"
+  | "backup"
   | "office-config"
   | "search-analyzers"
   | "audits";
@@ -197,6 +200,16 @@ function buildAdminMenu(identity: AdminIdentity | null): AdminMenuItem[] {
         description: "维护系统级配置参数",
         path: "/admin/system-configs",
         icon: Settings2
+      });
+    }
+
+    if (hasPlatformAdminRole && identity?.capabilities?.canManageBackups) {
+      items.push({
+        key: "backup",
+        label: "备份管理",
+        description: "配置定时全量备份与云端存储",
+        path: "/admin/backup",
+        icon: CloudUpload
       });
     }
 
@@ -342,6 +355,12 @@ function renderPlaceholderContent(activeMenuKey: AdminMenuKey): { title: string;
         description: "系统级参数配置与校验。",
         todo: ["配置项列表", "JSON schema 校验", "配置变更审计"]
       };
+    case "backup":
+      return {
+        title: "备份管理",
+        description: "配置定时全量备份与云端存储。",
+        todo: []
+      };
     case "office-config":
       return {
         title: "Office配置",
@@ -420,7 +439,7 @@ const ADMIN_MENU_GROUPS: readonly AdminMenuGroup[] = [
   { label: "总览", keys: ["dashboard"] },
   { label: "账号", keys: ["profile"] },
   { label: "内容管理", keys: ["users", "spaces", "documents", "shares", "attachments", "images"] },
-  { label: "系统治理", keys: ["system", "office-config", "document-templates", "themes", "search-analyzers", "audits"] }
+  { label: "系统治理", keys: ["system", "backup", "office-config", "document-templates", "themes", "search-analyzers", "audits"] }
 ];
 const ADMIN_PAGE_BACKGROUND = "lab(98.26% 0 0)";
 const ADMIN_TITLE_EXTRA_METADATA = "bugodoc - 一个适合中小团队文档在线管理系统";
@@ -907,6 +926,8 @@ export function AdminApp({
                 <AdminThemesPage dataGateway={dataGateway} />
               ) : activeMenuItem?.key === "system" ? (
                 <AdminSystemConfigsPage key="system-configs" dataGateway={dataGateway} scope="system" />
+              ) : activeMenuItem?.key === "backup" ? (
+                <AdminBackupPage dataGateway={dataGateway} />
               ) : activeMenuItem?.key === "office-config" ? (
                 <AdminSystemConfigsPage key="office-configs" dataGateway={dataGateway} scope="office" />
               ) : activeMenuItem?.key === "search-analyzers" ? (

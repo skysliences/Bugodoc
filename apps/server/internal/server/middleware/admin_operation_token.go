@@ -18,6 +18,7 @@ type AdminOperationTokenBinding struct {
 	Operation     string
 	TargetType    string
 	TargetIDParam string
+	TargetID      string
 }
 
 // RequireAdminOperationToken 校验并消费后台高风险操作的一次性 token。
@@ -38,7 +39,7 @@ func RequireAdminOperationToken(
 		}
 
 		token := strings.TrimSpace(c.GetHeader(AdminOperationTokenHeader))
-		targetID := ""
+		targetID := binding.TargetID
 		if binding.TargetIDParam != "" {
 			targetID = strings.TrimSpace(c.Param(binding.TargetIDParam))
 		}

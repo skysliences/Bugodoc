@@ -9,6 +9,7 @@ import (
 	"github.com/lifei6671/plaindoc/apps/server/internal/server/middleware"
 	"github.com/lifei6671/plaindoc/apps/server/internal/server/response"
 	"github.com/lifei6671/plaindoc/apps/server/internal/service"
+	"github.com/lifei6671/plaindoc/apps/server/internal/storage/models"
 	"github.com/lifei6671/plaindoc/apps/server/internal/storage/repository"
 	"gorm.io/gorm"
 )
@@ -30,6 +31,7 @@ type adminMeResponse struct {
 type adminCapabilitiesMeta struct {
 	CanViewSpaceManagement bool `json:"canViewSpaceManagement"`
 	CanManageSpace         bool `json:"canManageSpace"`
+	CanManageBackups       bool `json:"canManageBackups"`
 }
 
 type adminSpaceCheckResponse struct {
@@ -101,8 +103,10 @@ func (h *adminHandler) Me(c *gin.Context) {
 	}
 
 	payloadRoles := make([]string, 0, len(roles))
+	canManageBackups := false
 	for _, role := range roles {
 		payloadRoles = append(payloadRoles, string(role))
+		canManageBackups = canManageBackups || role == models.AdminRolePlatformAdmin
 	}
 
 	response.JSON(c, http.StatusOK, adminMeResponse{
@@ -114,6 +118,7 @@ func (h *adminHandler) Me(c *gin.Context) {
 		Capabilities: adminCapabilitiesMeta{
 			CanViewSpaceManagement: canViewSpaceManagement,
 			CanManageSpace:         isAdmin,
+			CanManageBackups:       canManageBackups,
 		},
 	})
 }

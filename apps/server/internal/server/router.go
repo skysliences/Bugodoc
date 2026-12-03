@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"github.com/lifei6671/plaindoc/apps/server/internal/backup"
 	"github.com/lifei6671/plaindoc/apps/server/internal/config"
 	"github.com/lifei6671/plaindoc/apps/server/internal/logit"
 	"github.com/lifei6671/plaindoc/apps/server/internal/pkg/captchastore"
@@ -56,7 +57,7 @@ func NewRouterWithSSR(
 	return newRouter(context.Background(), false, cfg, logger, db, readerSSRDispatcher)
 }
 
-// NewRouterWithSSRAndLifecycle 构建路由，并将后台清理循环绑定到 lifecycleCtx。
+// NewRouterWithSSRAndLifecycle 构建路由，并将后台任务绑定到 lifecycleCtx。
 func NewRouterWithSSRAndLifecycle(
 	lifecycleCtx context.Context,
 	cfg config.Config,
@@ -72,7 +73,7 @@ func NewRouterWithSSRAndLifecycle(
 
 func newRouter(
 	lifecycleCtx context.Context,
-	startTransferCleanup bool,
+	startBackgroundJobs bool,
 	cfg config.Config,
 	logger *slog.Logger,
 	db *gorm.DB,
@@ -721,7 +722,7 @@ func newRouter(
 		} else if affected > 0 {
 			logger.Info("admin space transfer interrupted tasks recovered", slog.Int64("affected", affected))
 		}
-		if startTransferCleanup {
+		if startBackgroundJobs {
 			service.StartAdminSpaceTransferCleanupLoop(lifecycleCtx, logger, adminSpaceExportService, adminSpaceImportService)
 		}
 		adminSpaceImportHandler := handler.NewAdminSpaceImportHandler(adminSpaceImportService)
@@ -783,6 +784,16 @@ func newRouter(
 			searchIndexService,
 		)
 		adminSystemConfigHandler := handler.NewAdminSystemConfigHandler(adminSystemConfigService)
+		backupArchive := backup.ArchiveSource{
+			DB: db, Database: cfg.Database, UploadRoot: "uploads", OpenRemoteObjects: service.NewBackupRemoteObjectReader,
+		}
+		backupService := service.NewAdminBackupService(
+			lifecycleCtx, repository.NewBackupRepository(db), adminAccessService, logger, cfg.JWT.Secret, backupArchive.Create,
+		)
+		if startBackgroundJobs {
+			backupService.StartScheduler()
+		}
+		backupHandler := handler.NewAdminBackupHandler(backupService)
 
 		// 后台路由统一挂载在 /api/admin。
 		adminAPI := api.Group("/admin")
@@ -1176,7 +1187,28 @@ func newRouter(
 				adminThemeHandler.DeleteTheme,
 			)
 
-			// ---- 系统配置治理（仅平台管理员）----
+			// ---- 全量备份与系统配置治理（仅平台管理员）----
+			adminAPI.GET(
+				"/backup",
+				middleware.RequirePlatformAdmin(adminAccessService),
+				backupHandler.Get,
+			)
+			adminAPI.PUT(
+				"/backup",
+				middleware.RequirePlatformAdmin(adminAccessService),
+				middleware.RequireAdminOperationToken(adminOperationTokenService, middleware.AdminOperationTokenBinding{
+					Operation: "backup.update", TargetType: "backup", TargetID: "backup",
+				}),
+				backupHandler.Update,
+			)
+			adminAPI.POST(
+				"/backup/run",
+				middleware.RequirePlatformAdmin(adminAccessService),
+				middleware.RequireAdminOperationToken(adminOperationTokenService, middleware.AdminOperationTokenBinding{
+					Operation: "backup.run", TargetType: "backup", TargetID: "backup",
+				}),
+				backupHandler.Run,
+			)
 			adminAPI.GET(
 				"/system-configs",
 				middleware.RequirePlatformAdmin(adminAccessService),

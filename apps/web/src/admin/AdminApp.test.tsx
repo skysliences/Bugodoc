@@ -24,6 +24,7 @@ vi.mock("./pages/AdminDocumentImagesPage", () => ({ AdminDocumentImagesPage: () 
 vi.mock("./pages/AdminDocumentTemplatesPage", () => ({ AdminDocumentTemplatesPage: () => <div /> }));
 vi.mock("./pages/AdminThemesPage", () => ({ AdminThemesPage: () => <div /> }));
 vi.mock("./pages/AdminSystemConfigsPage", () => ({ AdminSystemConfigsPage: () => <div /> }));
+vi.mock("./pages/AdminBackupPage", () => ({ AdminBackupPage: () => <div data-testid="admin-backup-page" /> }));
 vi.mock("./pages/AdminAuditsPage", () => ({ AdminAuditsPage: () => <div /> }));
 vi.mock("./pages/AdminSearchAnalyzersPage", () => ({ AdminSearchAnalyzersPage: () => <div /> }));
 
@@ -162,10 +163,11 @@ describe("AdminApp", () => {
     expect(screen.getByRole("button", { name: "个人信息" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "空间管理" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "概览" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "备份管理" })).not.toBeInTheDocument();
     expect(screen.getByText("空间管理员")).toBeInTheDocument();
   });
 
-  it("shows platform admin badge for privileged admin users", async () => {
+  it("shows the platform admin badge and opens backup management when permitted", async () => {
     const getMe = vi.fn().mockResolvedValue({
       userId: "platform-1",
       email: "platform@example.com",
@@ -174,7 +176,8 @@ describe("AdminApp", () => {
       roles: ["platform_admin"],
       capabilities: {
         canViewSpaceManagement: true,
-        canManageSpace: true
+        canManageSpace: true,
+        canManageBackups: true
       }
     });
 
@@ -208,6 +211,8 @@ describe("AdminApp", () => {
     });
     expect(screen.getByRole("button", { name: "概览" })).toBeInTheDocument();
     expect(screen.getByText("平台管理员")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "备份管理" }));
+    expect(await screen.findByTestId("admin-backup-page")).toBeVisible();
   });
 
   it("shows the real pagination totals for all platform metrics", async () => {

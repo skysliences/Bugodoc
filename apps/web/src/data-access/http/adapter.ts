@@ -3,6 +3,8 @@ import {
   type AdminDataRetentionCleanupResult,
   type AdminAuditListInput,
   type AdminAuditListResult,
+  type AdminBackupSettings,
+  type AdminBackupSettingsInput,
   type AdminDocument,
   type AdminDocumentActivity,
   type AdminDocumentAttachmentDeleteResult,
@@ -2749,6 +2751,32 @@ export function createHttpAdapter(options: HttpAdapterOptions): DataGateway {
     },
     async listSystemConfigs() {
       return request<AdminSystemConfig[]>("/admin/system-configs");
+    },
+    async getBackupSettings() {
+      return request<AdminBackupSettings>("/admin/backup");
+    },
+    async updateBackupSettings(input: AdminBackupSettingsInput) {
+      const operationToken = await issueAdminOperationToken({
+        operation: "backup.update",
+        targetType: "backup",
+        targetId: "backup"
+      });
+      return request<AdminBackupSettings>("/admin/backup", {
+        method: "PUT",
+        headers: buildAdminOperationTokenHeaders(operationToken),
+        body: JSON.stringify(input)
+      });
+    },
+    async runBackup() {
+      const operationToken = await issueAdminOperationToken({
+        operation: "backup.run",
+        targetType: "backup",
+        targetId: "backup"
+      });
+      return request<AdminBackupSettings>("/admin/backup/run", {
+        method: "POST",
+        headers: buildAdminOperationTokenHeaders(operationToken)
+      });
     },
     async upsertSystemConfig(input: {
       configKey:

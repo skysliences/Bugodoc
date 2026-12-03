@@ -598,6 +598,7 @@ export interface AdminIdentity {
 export interface AdminAccessCapabilities {
   canViewSpaceManagement: boolean;
   canManageSpace: boolean;
+  canManageBackups: boolean;
 }
 
 export interface AdminProfile {
@@ -1198,6 +1199,45 @@ export interface AdminSystemConfig {
   updatedAt: string;
 }
 
+export type AdminBackupChannel = "oss" | "cos" | "ctfile";
+
+export interface AdminBackupSchedule {
+  enabled: boolean;
+  time: string;
+  timeZone: string;
+}
+
+export interface AdminBackupDestination {
+  channel: AdminBackupChannel;
+  region?: string;
+  bucket?: string;
+  prefix?: string;
+  folderId?: string;
+}
+
+export interface AdminBackupSettingsInput extends AdminBackupSchedule {
+  destination: AdminBackupDestination & {
+    accessKeyId?: string;
+    secretAccessKey?: string;
+    sessionToken?: string;
+  };
+}
+
+export interface AdminBackupSettings extends AdminBackupSchedule {
+  destination: AdminBackupDestination & {
+    accessKeyConfigured: boolean;
+    secretConfigured: boolean;
+  };
+  nextRunAt?: string;
+  status?: {
+    state: "running" | "succeeded" | "failed";
+    startedAt: string;
+    finishedAt?: string;
+    objectName?: string;
+    message?: string;
+  };
+}
+
 export type AdminSearchAnalyzerName = "jieba";
 export type AdminSearchAnalyzerMode = "query" | "index";
 export type AdminSearchAnalyzerDictStatus = "active" | "deleted";
@@ -1518,6 +1558,9 @@ export interface AdminGateway {
   }): Promise<AdminTheme>;
   deleteTheme(themeId: string): Promise<void>;
   listSystemConfigs(): Promise<AdminSystemConfig[]>;
+  getBackupSettings(): Promise<AdminBackupSettings>;
+  updateBackupSettings(input: AdminBackupSettingsInput): Promise<AdminBackupSettings>;
+  runBackup(): Promise<AdminBackupSettings>;
   upsertSystemConfig(input: {
     configKey:
       | "site"

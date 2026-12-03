@@ -166,6 +166,9 @@ func (s *AdminSystemConfigService) ListConfigs(
 
 	items := make([]AdminSystemConfigRecord, 0, len(configs))
 	for _, item := range configs {
+		if item.ConfigKey == repository.BackupConfigKey {
+			continue
+		}
 		record, mapErr := mapSystemConfigToRecord(item)
 		if mapErr != nil {
 			return nil, mapErr

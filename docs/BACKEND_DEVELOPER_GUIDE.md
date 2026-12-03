@@ -534,6 +534,7 @@ ONLYOFFICE 一等文档规则：
 7. 主题治理（平台管理员）。
 8. 系统配置治理（平台管理员）。
 9. 审计检索（平台管理员）。
+10. 手动和定时全量备份（平台管理员）。
 
 个人资料接口补充约束：
 
@@ -571,6 +572,18 @@ ONLYOFFICE 一等文档规则：
 1. 仅个人信息 + 我的分享 + 自助分享操作视图。
 2. 个人信息 + 我的分享 + 自助分享操作 + 成员态空间管理视图。
 3. 完整后台治理视图。
+
+### 6.3.1 全量备份
+
+- 平台管理员可通过 `GET /api/admin/backup` 查看配置、下次执行时间和最近一次结果。保存配置使用 `PUT /api/admin/backup`，手动启动使用 `POST /api/admin/backup/run`。两个写接口分别要求 `backup.update` 和 `backup.run` 的 operation token，`targetType` 和 `targetId` 均为 `backup`。操作与审计在同一数据库事务提交。
+- `system_configs` 的 `backup` 记录存储每日时间（`HH:MM`）、IANA 时区、一个运行目标、下次执行时间和最近一次状态。定时任务默认关闭，初始时间为 `Asia/Shanghai` 的 `03:00`。走到夏令时跳过的时刻时使用当天随后第一个可用分钟，重复时刻使用第一次。服务每 15 秒检查是否到期，停机期间错过的计划恢复后合并执行一次。手动执行可以在定时关闭时运行。
+- 配置和凭据热更新。相同渠道留空凭据会保留原值，切换渠道时使用新渠道的凭据。访问密钥或 Session Token 使用由 `JWT_SECRET` 派生的专用密钥进行 AES-GCM 加密。API 只返回凭据配置状态，通用系统配置接口不返回备份记录。更换 `JWT_SECRET` 后需重新保存备份凭据。
+- 手动与定时任务共用数据库版本和续租机制。同一数据库上的实例只允许一个全量备份在运行。最近执行任务展示运行中、成功或失败及远端文件名，失败后保留错误信息供管理员排查。运行超时为 12 小时。
+- 每次生成一个 ZIP，包含 `manifest.json`、应用数据库快照和 `uploads/` 内的本地文件，例如附件、Office 源文件、头像和封面。数据库收录工作区、文档历次修订、权限、分享、用户和平台配置。文件实体关联的 OSS/R2 对象通过图床存储官方 HTTPS 端点回源并收录到 `remote/<provider>/`。归档时校验已记录的文件大小和摘要，引用文件缺失时任务失败。派生的 Bleve 索引和独立目录中的渲染缓存可以在恢复后重建。
+- SQLite 使用在线快照 `database.sqlite`。MySQL 导出 InnoDB 一致性快照 `database.sql`。PostgreSQL 通过 `pg_dump` 生成共享同一事务快照的 `database.dump`，连接需指向可导出快照的同一主库。镜像包含 Debian 的 `postgresql-client`，主机部署需确保 `PATH` 上有版本不低于服务端的 `pg_dump`。连接较新的远端 PostgreSQL 时也需为镜像提供匹配的客户端。
+- OSS 和 COS 使用地域、存储桶、可选对象前缀和访问密钥，支持分片上传。COS 存储桶名需包含 APPID 后缀。城通网盘使用「开放接口登录密钥管理」签发的 Session Token 和文件夹 ID，留空使用账户根目录。存储桶使用私有权限，网盘使用未共享的目录。备份文件包含敏感实例数据，上传任务不创建分享链接，也不做远端过期删除。 [OSS Go SDK](https://help.aliyun.com/zh/oss/developer-reference/go-sdk-v1/)、[COS S3 兼容接口](https://cloud.tencent.com/document/product/436/37421)、[城通网盘开放接口](https://openapi.ctfile.com/)
+- 手工恢复时，按 `manifest.json` 选取数据库快照。使用 SQLite 快照文件替换离线数据库，或向空目标库导入 MySQL SQL、用 `pg_restore --no-owner --no-privileges` 恢复 PostgreSQL。将 `uploads/` 还原到项目上传目录，将远端对象按供应商和原对象键还原到对应源存储，并以单独保管的服务配置和原 `JWT_SECRET` 启动实例。
+- 回归测试覆盖 SQLite 文件与数据快照、文件缺失与校验失败、计划补跑和执行互斥、后台权限、凭据脱敏及三个渠道的模拟 HTTP 上传。上线时通过一次手动备份检查真实账户的上传权限、限额和归档内容。
 
 ### 6.4 页面与静态资源
 

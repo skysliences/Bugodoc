@@ -54,9 +54,9 @@ ENV APP_ENV=production \
     SSR_WORKER_EXEC=node \
     SSR_WORKER_ENTRY=/app/apps/web/dist-ssr/worker-entry.js
 
-# 运行时需要系统 CA 证书，供 Go 后端访问 Cloudflare R2 / HTTPS 图床时做 TLS 校验。
+# TLS 根证书用于访问云存储，PostgreSQL 客户端用于生成全量备份。
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=go-builder /out/bugodoc-server /app/bugodoc-server

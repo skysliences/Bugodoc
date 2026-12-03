@@ -6,6 +6,9 @@ ARG GO_VERSION=1.26
 FROM node:${NODE_VERSION}-bookworm-slim AS web-builder
 WORKDIR /workspace
 
+# SKIP_WEB=1：宿主已构建好 dist/dist-ssr（且运行时会 bind mount 覆盖），镜像内不再重复构建。
+ARG SKIP_WEB=0
+
 ARG VITE_DATA_DRIVER=http
 ARG VITE_API_BASE_URL=/api
 ARG VITE_BUILD_VERSION=dev
@@ -16,12 +19,12 @@ ENV VITE_BUILD_VERSION=${VITE_BUILD_VERSION}
 # 先复制 workspace 依赖描述，利用 Docker layer cache 加速 npm ci。
 COPY package.json package-lock.json ./
 COPY apps/web/package.json apps/web/package.json
-RUN npm ci
+RUN if [ "$SKIP_WEB" = "1" ]; then mkdir -p apps/web/dist apps/web/dist-ssr; else npm ci; fi
 
 # 构建客户端、SSR Worker 和同目录的文档转换脚本。
 COPY apps/web apps/web
 COPY apps/server/internal/service/scripts/*.mjs apps/server/internal/service/scripts/
-RUN npm run build -w @bugodoc/web
+RUN if [ "$SKIP_WEB" = "1" ]; then echo "SKIP_WEB=1：跳过镜像内前端构建"; else npm run build -w @bugodoc/web; fi
 
 FROM golang:${GO_VERSION}-bookworm AS go-builder
 WORKDIR /workspace/apps/server

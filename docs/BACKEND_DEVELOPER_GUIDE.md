@@ -742,6 +742,8 @@ ONLYOFFICE 一等文档规则：
 
 ### GitHub Actions 自动发布
 
+发布任务在 GitHub 托管的 `ubuntu-latest` 上运行。检出、构建环境和 Docker 发布所用的 JavaScript Action 均原生使用 Node.js 24。
+
 向 `master` 推送提交时会触发 Release 工作流。手动推送标签，或在 Actions 中选择 `master` 运行 Release，也可以发起打包。
 
 自动标签使用 `vYYYY.MM.DD-<12 位提交 SHA>`，同一提交重跑沿用同一标签。构建成功后，工作流创建标签并发布 GitHub Release。附件包含 Linux amd64 后端、前后端整合包、前端及 SSR 压缩包、构建信息和 SHA-256 校验文件。在下载目录使用 `sha256sum -c checksums-<version>.txt` 校验文件。

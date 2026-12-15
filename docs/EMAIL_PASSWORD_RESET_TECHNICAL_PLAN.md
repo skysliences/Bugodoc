@@ -290,3 +290,21 @@
 3. 重置成功后是否自动登录（建议：否，强制重新登录）。
 4. 首期邮件发送策略是否同步发送（建议：是；后续可演进异步队列）。
 
+
+---
+
+## 10. 邮件服务未启用时的降级：管理员重置链接
+
+当后台 `email` 系统配置缺失或 `enabled=false` 时，管理员点击「重置邮件」不再直接报错
+`password reset email service is unavailable`，而是走降级路径：
+
+1. 后端 `PasswordResetService.CreateAdminResetLink` 生成一次性令牌（与邮件路径共用
+   `issueResetToken`，同样会失效该用户之前的活动令牌）。
+2. `POST /api/admin/users/:userId/password-reset-email` 返回
+   `{ email, emailSent: false, resetUrl, expiresAt }`；邮件启用时仍返回 `emailSent: true` 且无 `resetUrl`。
+3. 重置链接为 `{appBaseUrl}/reset-password#token=...`；`email` 配置里没有 `appBaseUrl` 时，
+   用管理员当前访问请求的 `scheme://host` 拼装。
+4. 管理员前端（用户管理页）弹窗展示链接并提供「复制链接」，需管理员自行转交目标用户。
+5. 令牌同样单次消费、30 分钟过期；连续使用会返回「重置链接已使用」。
+
+安全约束不变：仅平台管理员可触发；重置成功后吊销该用户全部会话；链接全文只在生成时返回一次。

@@ -660,6 +660,14 @@ export interface AdminUserListResult {
   };
 }
 
+export interface AdminPasswordResetResult {
+  email: string;
+  // true = 重置邮件已发送；false = 邮件服务未启用，改为返回一次性重置链接
+  emailSent: boolean;
+  resetUrl?: string;
+  expiresAt?: string;
+}
+
 export type AdminSpaceStatusFilter = "all" | "active" | "banned" | "deleted";
 export type AdminSpaceVisibilityFilter = "all" | "public" | "authenticated" | "member";
 export type AdminSpaceCoverSource = "user_upload" | "system_generated";
@@ -1406,7 +1414,7 @@ export interface AdminGateway {
   updateUserLoginIPs(input: { userId: string; ipAddresses: string[] }): Promise<{ loginIpAddresses: string[] }>;
   updateUserStatus(input: { userId: string; status: "active" | "banned"; reason?: string }): Promise<AdminUser>;
   deleteUser(userId: string): Promise<void>;
-  sendUserPasswordResetEmail(input: { userId: string }): Promise<void>;
+  sendUserPasswordResetEmail(input: { userId: string }): Promise<AdminPasswordResetResult>;
   resetUserMfa(input: { userId: string }): Promise<void>;
   createSpace(input: {
     spaceId?: string;

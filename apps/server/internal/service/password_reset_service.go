@@ -356,11 +356,78 @@ type issuePasswordResetEmailInput struct {
 	RequestedBy *string
 }
 
-func (s *PasswordResetService) issueAndSendResetEmail(
+// AdminResetLink 描述管理员生成的一次性密码重置链接。
+type AdminResetLink struct {
+	URL       string
+	ExpiresAt time.Time
+}
+
+// CreateAdminResetLink 生成一次性密码重置链接（不发送邮件）。
+// 当邮件服务未启用时，由管理员把链接直接转交用户完成重置。
+// fallbackBaseURL 在邮件配置未填写 appBaseUrl 时用作站点访问地址。
+func (s *PasswordResetService) CreateAdminResetLink(
+	ctx context.Context,
+	input RequestPasswordResetByAdminInput,
+	fallbackBaseURL string,
+) (AdminResetLink, error) {
+	if s == nil || s.userRepo == nil || s.tokenRepo == nil || s.emailConfigService == nil {
+		return AdminResetLink{}, errors.New("password reset service dependencies are nil")
+	}
+
+	cfg, err := s.emailConfigService.GetConfig(ctx)
+	if err != nil {
+		return AdminResetLink{}, err
+	}
+
+	targetUserID := strings.TrimSpace(input.TargetUserID)
+	if targetUserID == "" {
+		return AdminResetLink{}, ErrPasswordResetUserNotFound
+	}
+
+	user, err := s.userRepo.GetByUserID(ctx, targetUserID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return AdminResetLink{}, ErrPasswordResetUserNotFound
+		}
+		return AdminResetLink{}, err
+	}
+	if !isPasswordResettableUser(user) {
+		return AdminResetLink{}, ErrPasswordResetUserNotSupported
+	}
+
+	requestedBy := strings.TrimSpace(input.RequestedByUserID)
+	requestedByPtr := (*string)(nil)
+	if requestedBy != "" {
+		requestedByPtr = &requestedBy
+	}
+	rawToken, expiresAt, err := s.issueResetToken(ctx, cfg, issuePasswordResetEmailInput{
+		UserID:      user.UserID,
+		UserEmail:   user.Email,
+		UserName:    user.Name,
+		Source:      passwordResetSourceAdminInitiated,
+		RequestIP:   input.ClientIP,
+		RequestedBy: requestedByPtr,
+	})
+	if err != nil {
+		return AdminResetLink{}, err
+	}
+
+	baseURL := strings.TrimSpace(cfg.AppBaseURL)
+	if baseURL == "" {
+		baseURL = strings.TrimSpace(fallbackBaseURL)
+	}
+	return AdminResetLink{
+		URL:       composePasswordResetURL(baseURL, rawToken),
+		ExpiresAt: expiresAt,
+	}, nil
+}
+
+// issueResetToken 生成并持久化一次性重置令牌，返回明文令牌与过期时间。
+func (s *PasswordResetService) issueResetToken(
 	ctx context.Context,
 	cfg EmailConfig,
 	input issuePasswordResetEmailInput,
-) error {
+) (string, time.Time, error) {
 	now := s.now().UTC()
 	_, _ = s.tokenRepo.InvalidateActiveByUserID(ctx, repository.InvalidatePasswordResetTokensParams{
 		UserID:        input.UserID,
@@ -370,12 +437,16 @@ func (s *PasswordResetService) issueAndSendResetEmail(
 	tokenID := strings.ToLower(ulid.Make().String())
 	secretPart, err := generatePasswordResetTokenSecret()
 	if err != nil {
-		return err
+		return "", time.Time{}, err
 	}
 	rawToken := tokenID + "." + secretPart
 	tokenSecretHash := s.hashToken(rawToken)
 	requestIPHash := s.hashIP(strings.TrimSpace(input.RequestIP))
-	expiresAt := now.Add(time.Duration(cfg.PasswordReset.TokenTTLMinutes) * time.Minute)
+	ttlMinutes := cfg.PasswordReset.TokenTTLMinutes
+	if ttlMinutes <= 0 {
+		ttlMinutes = defaultEmailPasswordResetTokenTTLMinutes
+	}
+	expiresAt := now.Add(time.Duration(ttlMinutes) * time.Minute)
 
 	record := &models.PasswordResetToken{
 		TokenID:           tokenID,
@@ -389,12 +460,28 @@ func (s *PasswordResetService) issueAndSendResetEmail(
 		UpdatedAt:         now,
 	}
 	if err := s.tokenRepo.Create(ctx, record); err != nil {
+		return "", time.Time{}, err
+	}
+	return rawToken, expiresAt, nil
+}
+
+func (s *PasswordResetService) issueAndSendResetEmail(
+	ctx context.Context,
+	cfg EmailConfig,
+	input issuePasswordResetEmailInput,
+) error {
+	ttlMinutes := cfg.PasswordReset.TokenTTLMinutes
+	if ttlMinutes <= 0 {
+		ttlMinutes = defaultEmailPasswordResetTokenTTLMinutes
+	}
+	rawToken, _, err := s.issueResetToken(ctx, cfg, input)
+	if err != nil {
 		return err
 	}
 
 	resetURL := composePasswordResetURL(cfg.AppBaseURL, rawToken)
 	subject := config.ProductName + " 密码重置"
-	body := buildPasswordResetMailText(input.UserName, resetURL, cfg.PasswordReset.TokenTTLMinutes)
+	body := buildPasswordResetMailText(input.UserName, resetURL, ttlMinutes)
 	if err := s.mailSender.Send(ctx, cfg, MailMessage{
 		To:       []string{input.UserEmail},
 		Subject:  subject,

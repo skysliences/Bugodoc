@@ -1709,11 +1709,22 @@ export function createHttpAdapter(options: HttpAdapterOptions): DataGateway {
         targetType: "user",
         targetId: targetUserID
       });
-      await request<void>(`/admin/users/${encodeURIComponent(targetUserID)}/password-reset-email`, {
+      const data = await request<{
+        email?: string;
+        emailSent?: boolean;
+        resetUrl?: string;
+        expiresAt?: string;
+      } | undefined>(`/admin/users/${encodeURIComponent(targetUserID)}/password-reset-email`, {
         method: "POST",
         headers: buildAdminOperationTokenHeaders(operationToken),
         body: JSON.stringify({})
       });
+      return {
+        email: typeof data?.email === "string" ? data.email : "",
+        emailSent: data?.emailSent === true,
+        resetUrl: typeof data?.resetUrl === "string" && data.resetUrl ? data.resetUrl : undefined,
+        expiresAt: typeof data?.expiresAt === "string" && data.expiresAt ? data.expiresAt : undefined
+      };
     },
     async resetUserMfa({ userId }) {
       const targetUserID = userId.trim();

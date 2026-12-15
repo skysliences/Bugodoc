@@ -51,6 +51,31 @@ function formatDateTime(value: string | null): string {
   return date.toLocaleString("zh-CN", { hour12: false });
 }
 
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // 回退到 execCommand
+  }
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 function renderStatusLabel(status: AdminUser["status"]): string {
   switch (status) {
     case "active":
@@ -180,6 +205,11 @@ export function AdminUsersPage({ currentUserID, dataGateway, onLogout }: AdminUs
   const [creatingUser, setCreatingUser] = useState(false);
   const [actioningUserID, setActioningUserID] = useState<string | null>(null);
   const [editingLoginIPs, setEditingLoginIPs] = useState<AdminUser | null>(null);
+  const [resetLinkDialog, setResetLinkDialog] = useState<{
+    url: string;
+    email: string;
+    expiresAt?: string;
+  } | null>(null);
 
   const openToast = useCallback((message: string, variant: "success" | "info" | "error" = "error") => {
     showToast(message, variant);
@@ -490,7 +520,16 @@ export function AdminUsersPage({ currentUserID, dataGateway, onLogout }: AdminUs
       }
 
       await runUserAction(user.userId, async () => {
-        await dataGateway.admin.sendUserPasswordResetEmail({ userId: user.userId });
+        const result = await dataGateway.admin.sendUserPasswordResetEmail({ userId: user.userId });
+        if (result.resetUrl) {
+          // 邮件服务未启用：展示一次性重置链接，由管理员转交用户
+          setResetLinkDialog({
+            url: result.resetUrl,
+            email: result.email || user.email,
+            expiresAt: result.expiresAt
+          });
+          return;
+        }
         openToast(`重置密码邮件已发送：${user.email}`, "success");
       });
     },
@@ -525,6 +564,48 @@ export function AdminUsersPage({ currentUserID, dataGateway, onLogout }: AdminUs
   return (
     <section aria-label="用户管理">
       {dialogs}
+      {resetLinkDialog && (
+        <AdminDialogLayer
+          open
+          title="一次性密码重置链接"
+          description={`当前未启用邮件服务，无法自动发送邮件。请把下面的链接发给 ${resetLinkDialog.email}，对方打开后即可设置新密码。`}
+          onClose={() => setResetLinkDialog(null)}
+          footer={
+            <>
+              <Button type="button" variant="outline" onClick={() => setResetLinkDialog(null)}>
+                关闭
+              </Button>
+              <Button
+                type="button"
+                onClick={() => {
+                  if (!resetLinkDialog) {
+                    return;
+                  }
+                  void copyTextToClipboard(resetLinkDialog.url).then((ok) => {
+                    openToast(ok ? "重置链接已复制" : "复制失败，请手动选中复制", ok ? "success" : "error");
+                  });
+                }}
+              >
+                复制链接
+              </Button>
+            </>
+          }
+        >
+          <div className="space-y-2">
+            <Textarea
+              readOnly
+              rows={4}
+              value={resetLinkDialog.url}
+              onFocus={(event) => event.currentTarget.select()}
+            />
+            <p className="text-xs text-slate-500">
+              {resetLinkDialog.expiresAt
+                ? `有效期至 ${formatDateTime(resetLinkDialog.expiresAt)}，仅可使用一次。`
+                : "仅可使用一次。"}
+            </p>
+          </div>
+        </AdminDialogLayer>
+      )}
       {editingLoginIPs && (
         <LoginIPsDialog
           key={editingLoginIPs.userId}

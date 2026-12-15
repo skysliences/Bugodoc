@@ -105,6 +105,17 @@ type SendAdminUserPasswordResetEmailInput struct {
 	RequestID   string
 	UserID      string
 	ClientIP    string
+	// RequestBaseURL 请求来源站点地址，用于邮件服务未配置 appBaseUrl 时拼装重置链接。
+	RequestBaseURL string
+}
+
+// SendAdminUserPasswordResetEmailResult 描述后台重置密码操作的结果。
+// 邮件服务启用时 EmailSent 为 true；未启用时返回一次性 ResetURL 供管理员转交用户。
+type SendAdminUserPasswordResetEmailResult struct {
+	Email     string
+	ResetURL  string
+	ExpiresAt time.Time
+	EmailSent bool
 }
 
 // AdminUserService 封装后台用户管理业务。
@@ -573,40 +584,42 @@ func (s *AdminUserService) DeleteUser(
 }
 
 // SendPasswordResetEmail 后台向目标用户发送密码重置邮件。
+// 邮件服务未启用时降级为生成一次性重置链接（不发送邮件），由管理员转交用户。
 func (s *AdminUserService) SendPasswordResetEmail(
 	ctx context.Context,
 	input SendAdminUserPasswordResetEmailInput,
-) (err error) {
+) (result SendAdminUserPasswordResetEmailResult, err error) {
 	defer func() {
 		err = errcode.MapAdminUserError(err)
 	}()
 
 	if err := s.ensurePlatformAdmin(ctx, input.ActorUserID); err != nil {
-		return err
+		return result, err
 	}
 	if s == nil || s.passwordResetService == nil {
-		return errcode.ErrAdminUserPasswordResetUnavailable
+		return result, errcode.ErrAdminUserPasswordResetUnavailable
 	}
 
 	actorUserID := strings.TrimSpace(input.ActorUserID)
 	targetUserID := strings.TrimSpace(input.UserID)
 	if targetUserID == "" {
-		return errcode.ErrAdminUserInvalidUserID
+		return result, errcode.ErrAdminUserInvalidUserID
 	}
 	if actorUserID == targetUserID {
-		return errcode.ErrAdminUserSelfOperationBlocked
+		return result, errcode.ErrAdminUserSelfOperationBlocked
 	}
 
 	targetUser, err := s.userRepo.GetByUserID(ctx, targetUserID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errcode.ErrAdminUserNotFound
+			return result, errcode.ErrAdminUserNotFound
 		}
-		return err
+		return result, err
 	}
 	if normalizeEntityStatus(targetUser.Status) == models.EntityStatusDeleted || targetUser.DeletedAt != nil {
-		return errcode.ErrAdminUserAlreadyDeleted
+		return result, errcode.ErrAdminUserAlreadyDeleted
 	}
+	result.Email = targetUser.Email
 
 	_, err = s.passwordResetService.RequestByAdmin(ctx, RequestPasswordResetByAdminInput{
 		TargetUserID:      targetUserID,
@@ -614,21 +627,56 @@ func (s *AdminUserService) SendPasswordResetEmail(
 		ClientIP:          strings.TrimSpace(input.ClientIP),
 	})
 	if err != nil {
-		switch {
-		case errors.Is(err, ErrPasswordResetEmailDisabled):
-			return errcode.ErrAdminUserPasswordResetUnavailable
-		case errors.Is(err, ErrPasswordResetRateLimited):
-			return errcode.ErrAdminUserPasswordResetRateLimited
-		case errors.Is(err, ErrPasswordResetUserNotSupported):
-			return errcode.ErrAdminUserPasswordResetUnsupported
-		case errors.Is(err, ErrPasswordResetEmailSendFailed):
-			return errcode.ErrAdminUserPasswordResetEmailSendFailed
-		default:
-			return err
+		if !errors.Is(err, ErrPasswordResetEmailDisabled) {
+			switch {
+			case errors.Is(err, ErrPasswordResetRateLimited):
+				return result, errcode.ErrAdminUserPasswordResetRateLimited
+			case errors.Is(err, ErrPasswordResetUserNotSupported):
+				return result, errcode.ErrAdminUserPasswordResetUnsupported
+			case errors.Is(err, ErrPasswordResetEmailSendFailed):
+				return result, errcode.ErrAdminUserPasswordResetEmailSendFailed
+			default:
+				return result, err
+			}
 		}
+
+		// 邮件服务未启用：生成一次性重置链接，由管理员直接转交用户
+		link, linkErr := s.passwordResetService.CreateAdminResetLink(ctx, RequestPasswordResetByAdminInput{
+			TargetUserID:      targetUserID,
+			RequestedByUserID: actorUserID,
+			ClientIP:          strings.TrimSpace(input.ClientIP),
+		}, strings.TrimSpace(input.RequestBaseURL))
+		if linkErr != nil {
+			if errors.Is(linkErr, ErrPasswordResetUserNotSupported) {
+				return result, errcode.ErrAdminUserPasswordResetUnsupported
+			}
+			return result, linkErr
+		}
+
+		result.ResetURL = link.URL
+		result.ExpiresAt = link.ExpiresAt
+		result.EmailSent = false
+
+		if err := s.recordUserAudit(ctx, RecordAdminAuditInput{
+			Module:     AdminAuditModuleUser,
+			Action:     AdminAuditActionUpdate,
+			TargetType: "user_password_reset_link",
+			TargetID:   targetUserID,
+			Summary:    "password reset link generated (email disabled): " + targetUserID,
+			Detail: map[string]any{
+				"userId":    targetUserID,
+				"email":     targetUser.Email,
+				"expiresAt": link.ExpiresAt.UTC().Format(time.RFC3339),
+			},
+			RequestID: input.RequestID,
+		}); err != nil {
+			return result, err
+		}
+		return result, nil
 	}
 
-	return s.recordUserAudit(ctx, RecordAdminAuditInput{
+	result.EmailSent = true
+	if err := s.recordUserAudit(ctx, RecordAdminAuditInput{
 		Module:     AdminAuditModuleUser,
 		Action:     AdminAuditActionUpdate,
 		TargetType: "user_password_reset_email",
@@ -639,7 +687,11 @@ func (s *AdminUserService) SendPasswordResetEmail(
 			"email":  targetUser.Email,
 		},
 		RequestID: input.RequestID,
-	})
+	}); err != nil {
+		return result, err
+	}
+
+	return result, nil
 }
 
 // ResetMFA clears a user's second factor and revokes their existing sessions.

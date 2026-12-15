@@ -874,18 +874,33 @@ func TestRouter_AdminUserSendPasswordResetEmailPermissionAndOperationToken(t *te
 	sendRec := serve(sendReq)
 	if sendRec.Code != http.StatusOK {
 		t.Fatalf(
-			"expected platform admin send password reset email unavailable status 400, got %d body=%s",
+			"expected platform admin send password reset email status 200, got %d body=%s",
 			sendRec.Code,
 			sendRec.Body.String(),
 		)
 	}
-	if decodeJSONResultCode(t, sendRec.Body.Bytes()) != response.ResolveErrorCode(response.CodeInvalidOperation) {
+	if code := decodeJSONResultCode(t, sendRec.Body.Bytes()); code != 0 {
 		t.Fatalf(
-			"expected code %d, got %d body=%s",
-			response.ResolveErrorCode(response.CodeInvalidOperation),
-			decodeJSONResultCode(t, sendRec.Body.Bytes()),
+			"expected code 0, got %d body=%s",
+			code,
 			sendRec.Body.String(),
 		)
+	}
+	// 邮件服务未启用时应降级为一次性重置链接，而不是报错
+	resetData := decodeJSONResultData[struct {
+		Email     string `json:"email"`
+		EmailSent bool   `json:"emailSent"`
+		ResetURL  string `json:"resetUrl"`
+		ExpiresAt string `json:"expiresAt"`
+	}](t, sendRec.Body.Bytes())
+	if resetData.EmailSent {
+		t.Fatalf("expected emailSent=false when email config missing, body=%s", sendRec.Body.String())
+	}
+	if !strings.Contains(resetData.ResetURL, "/reset-password#token=") {
+		t.Fatalf("expected resetUrl with token fragment, got %q", resetData.ResetURL)
+	}
+	if resetData.ExpiresAt == "" {
+		t.Fatalf("expected expiresAt in reset link result, body=%s", sendRec.Body.String())
 	}
 }
 

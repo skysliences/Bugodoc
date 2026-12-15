@@ -372,18 +372,62 @@ func (h *adminUserHandler) SendPasswordResetEmail(c *gin.Context) {
 		return
 	}
 
-	if err := h.adminUserService.SendPasswordResetEmail(c.Request.Context(), service.SendAdminUserPasswordResetEmailInput{
-		ActorUserID: actorUserID,
-		RequestID:   response.RequestIDFromContext(c),
-		UserID:      targetUserID,
-		ClientIP:    strings.TrimSpace(c.ClientIP()),
-	}); err != nil {
+	result, err := h.adminUserService.SendPasswordResetEmail(c.Request.Context(), service.SendAdminUserPasswordResetEmailInput{
+		ActorUserID:    actorUserID,
+		RequestID:      response.RequestIDFromContext(c),
+		UserID:         targetUserID,
+		ClientIP:       strings.TrimSpace(c.ClientIP()),
+		RequestBaseURL: requestBaseURL(c),
+	})
+	if err != nil {
 		setRequestErrmsg(c, err, "发送密码重置邮件失败")
 		response.FromError(c, err)
 		return
 	}
 
-	response.JSON(c, http.StatusOK, struct{}{})
+	response.JSON(c, http.StatusOK, struct {
+		Email     string `json:"email"`
+		EmailSent bool   `json:"emailSent"`
+		ResetURL  string `json:"resetUrl,omitempty"`
+		ExpiresAt string `json:"expiresAt,omitempty"`
+	}{
+		Email:     result.Email,
+		EmailSent: result.EmailSent,
+		ResetURL:  result.ResetURL,
+		ExpiresAt: formatResetLinkExpiry(result.ExpiresAt),
+	})
+}
+
+// requestBaseURL 从当前请求还原站点访问地址（scheme://host）。
+func requestBaseURL(c *gin.Context) string {
+	if c == nil || c.Request == nil {
+		return ""
+	}
+	scheme := "http"
+	if c.Request.TLS != nil {
+		scheme = "https"
+	}
+	if forwarded := strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")); forwarded != "" {
+		if idx := strings.Index(forwarded, ","); idx >= 0 {
+			forwarded = forwarded[:idx]
+		}
+		forwarded = strings.ToLower(strings.TrimSpace(forwarded))
+		if forwarded == "http" || forwarded == "https" {
+			scheme = forwarded
+		}
+	}
+	host := strings.TrimSpace(c.Request.Host)
+	if host == "" {
+		return ""
+	}
+	return scheme + "://" + host
+}
+
+func formatResetLinkExpiry(expiresAt time.Time) string {
+	if expiresAt.IsZero() {
+		return ""
+	}
+	return expiresAt.UTC().Format(time.RFC3339)
 }
 
 func parseQueryInt(rawValue string) (int, error) {

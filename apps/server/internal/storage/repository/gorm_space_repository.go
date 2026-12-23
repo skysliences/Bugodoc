@@ -894,7 +894,7 @@ func (r *gormSpaceRepository) UpdateVisibility(
 	}
 
 	var updatedSpace *models.Space
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		updateTx := tx.Model(&models.Space{}).
 			Where(qualifiedColumn("", models.SpaceColumns.SpaceID)+" = ?", spaceID).
 			Updates(map[string]any{
@@ -995,7 +995,7 @@ func (r *gormSpaceRepository) UpdateStatus(ctx context.Context, params UpdateSpa
 	}
 
 	updated := false
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		updateTx := tx.Model(&models.Space{}).
 			Where(qualifiedColumn("", models.SpaceColumns.SpaceID)+" = ?", params.SpaceID).
 			Where(qualifiedColumn("", models.SpaceColumns.Status)+" <> ?", models.EntityStatusDeleted).
@@ -1079,7 +1079,7 @@ func (r *gormSpaceRepository) UpdateMetadata(ctx context.Context, params UpdateS
 	}
 
 	updated := false
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		updateTx := tx.Model(&models.Space{}).
 			Where(qualifiedColumn("", models.SpaceColumns.SpaceID)+" = ?", params.SpaceID).
 			Where(qualifiedColumn("", models.SpaceColumns.Status)+" <> ?", models.EntityStatusDeleted).
@@ -1266,7 +1266,7 @@ func (r *gormSpaceRepository) TransferOwnership(
 		updatedAt = time.Now().UTC()
 	}
 
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		updateTx := tx.Model(&models.Space{}).
 			Where(qualifiedColumn("", models.SpaceColumns.SpaceID)+" = ?", spaceID).
 			Where(qualifiedColumn("", models.SpaceColumns.OwnerUserID)+" = ?", fromUserID).
@@ -1328,7 +1328,7 @@ func (r *gormSpaceRepository) SoftDelete(ctx context.Context, spaceID string, de
 		deletedAt = time.Now().UTC()
 	}
 
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		spaceTx := tx.Model(&models.Space{}).
 			Where(qualifiedColumn("", models.SpaceColumns.SpaceID)+" = ?", spaceID).
 			Where(qualifiedColumn("", models.SpaceColumns.Status)+" <> ?", models.EntityStatusDeleted).
@@ -1385,7 +1385,7 @@ func (r *gormSpaceRepository) HardDelete(ctx context.Context, spaceID string) (b
 	}
 
 	var spaceDeleted bool
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		nodeIDsQuery := tx.Model(&models.Node{}).
 			Select(qualifiedColumn("", models.NodeColumns.NodeID)).
 			Where(qualifiedColumn("", models.NodeColumns.SpaceID)+" = ?", normalizedSpaceID)

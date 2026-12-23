@@ -33,7 +33,7 @@ func (r *gormSearchIndexJobRepository) Enqueue(
 	if r == nil || r.db == nil {
 		return fmt.Errorf("search index job repository db is nil")
 	}
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		return r.enqueueInTx(ctx, tx, params)
 	})
 }
@@ -75,7 +75,7 @@ func (r *gormSearchIndexJobRepository) ClaimRunnableJobs(
 	}
 
 	claimed := make([]models.SearchIndexJob, 0, limit)
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		idRows := make([]searchIndexJobIDRow, 0, limit)
 		if err := tx.Model(&models.SearchIndexJob{}).
 			Select(models.SearchIndexJobColumns.ID).

@@ -63,7 +63,7 @@ func (r *gormDocumentPermissionRepository) Set(
 
 	// The upsert changes only the supplied settings so concurrent updates to
 	// access and export cannot overwrite each other.
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		if err := tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: columns.DocumentID}, {Name: columns.UserID}},
 			DoUpdates: clause.AssignmentColumns(updates),

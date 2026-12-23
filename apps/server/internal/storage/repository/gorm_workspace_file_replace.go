@@ -34,7 +34,7 @@ func (r *gormWorkspaceRepository) ReplaceImportedDocumentFile(ctx context.Contex
 		return false, errors.New("missing imported file replacement data")
 	}
 	saved := false
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		query := tx.Model(&models.Document{}).
 			Where(doc.DocumentID+" = ?", params.DocumentID).
 			Where(doc.ContentVersion+" = ?", params.BaseContentVersion)

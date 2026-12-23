@@ -227,7 +227,7 @@ func (r *gormUserRepository) UpdateLoginIPAddresses(ctx context.Context, userID 
 		return false, fmt.Errorf("login IP update requires an audit log")
 	}
 	updated := false
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		result := tx.Model(&models.User{}).
 			Where(models.UserColumns.UserID+" = ?", userID).
 			Where(models.UserColumns.Status+" <> ?", models.EntityStatusDeleted).
@@ -257,7 +257,7 @@ func (r *gormUserRepository) ResetMFA(ctx context.Context, userID string, audit 
 	}
 	columns := models.UserColumns
 	updated := false
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		result := tx.Model(&models.User{}).
 			Where(columns.UserID+" = ?", userID).
 			Where(columns.Status+" <> ?", models.EntityStatusDeleted).

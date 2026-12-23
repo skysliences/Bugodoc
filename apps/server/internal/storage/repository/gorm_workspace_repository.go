@@ -171,7 +171,7 @@ func (r *gormWorkspaceRepository) CreateSpace(ctx context.Context, space *models
 func (r *gormWorkspaceRepository) CreateSpaceWithDocument(
 	ctx context.Context, space *models.Space, initial WorkspaceCreateNodeParams,
 ) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		writer := *r
 		writer.db = tx
 		if err := writer.CreateSpace(ctx, space); err != nil {
@@ -479,7 +479,7 @@ func (r *gormWorkspaceRepository) CreateNode(
 		touchedAt = time.Now().UTC()
 	}
 
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		if err := tx.Create(params.Node).Error; err != nil {
 			return err
 		}
@@ -552,7 +552,7 @@ func (r *gormWorkspaceRepository) UpdateNode(
 	}
 
 	spaceID := strings.TrimSpace(params.TouchSpace)
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		if parentID, ok := updateValues[models.NodeColumns.ParentNodeID].(string); ok && parentID != "" {
 			if err := ensureWorkspaceMoveParentPathValid(tx, spaceID, nodeID, parentID); err != nil {
 				return err
@@ -630,7 +630,7 @@ func (r *gormWorkspaceRepository) MoveNode(
 		touchedAt = time.Now().UTC()
 	}
 
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		type nodeRow struct {
 			NodeID       string  `gorm:"column:node_id"`
 			SpaceID      string  `gorm:"column:space_id"`
@@ -758,7 +758,7 @@ func (r *gormWorkspaceRepository) deleteNode(
 		touchedAt = time.Now().UTC()
 	}
 
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		scope, err := collectWorkspaceNodeDeleteScopeInTx(ctx, tx, normalizedNodeID)
 		if err != nil {
 			return err
@@ -962,7 +962,7 @@ func (r *gormWorkspaceRepository) UpdateDocumentIdentifier(
 	readerSlug := trimOptionalString(params.ReaderSlug)
 	updated := false
 
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		type documentIdentityRow struct {
 			DocumentID string `gorm:"column:document_id"`
 			NodeID     string `gorm:"column:node_id"`
@@ -1070,7 +1070,7 @@ func (r *gormWorkspaceRepository) SaveDocument(
 	spaceID := strings.TrimSpace(params.SpaceID)
 	saved := false
 
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		updateQuery := tx.Model(&models.Document{}).
 			Where(qualifiedColumn("", models.DocumentColumns.DocumentID)+" = ?", documentID).
 			Where(qualifiedColumn("", models.DocumentColumns.Version)+" = ?", params.BaseVersion)
@@ -1159,7 +1159,7 @@ func (r *gormWorkspaceRepository) SaveOfficeDocument(
 	spaceID := strings.TrimSpace(params.SpaceID)
 	saved := false
 
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		updateQuery := tx.Model(&models.Document{}).
 			Where(qualifiedColumn("", models.DocumentColumns.DocumentID)+" = ?", documentID).
 			Where(qualifiedColumn("", models.DocumentColumns.ContentVersion)+" = ?", params.BaseContentVersion)

@@ -152,7 +152,7 @@ func (r *gormPasswordResetTokenRepository) Consume(
 	}
 
 	var result models.PasswordResetToken
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		var row passwordResetTokenRow
 		if err := tx.Model(&models.PasswordResetToken{}).
 			Select(

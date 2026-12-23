@@ -178,7 +178,7 @@ func (r *gormSpaceCategoryRepository) RenameAndSyncSpaces(
 	}
 
 	updated := false
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		updateCategoryTx := tx.Model(&models.SpaceCategory{}).
 			Where(models.SpaceCategoryColumns.CategoryID+" = ?", normalizedCategoryID).
 			Updates(map[string]any{
@@ -237,7 +237,7 @@ func (r *gormSpaceCategoryRepository) DeleteAndReassignSpaces(
 
 	var movedCount int64
 	deleted := false
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		moveTx := tx.Model(&models.Space{}).
 			Where(models.SpaceColumns.CategoryID+" = ?", normalizedCategoryID).
 			Updates(map[string]any{

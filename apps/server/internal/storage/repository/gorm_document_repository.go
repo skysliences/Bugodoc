@@ -398,7 +398,7 @@ func (r *gormDocumentRepository) UpdateVisibility(
 	}
 
 	var updated models.Document
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		updateTx := tx.Model(&models.Document{}).
 			Where(models.DocumentColumns.DocumentID+" = ?", documentID).
 			Updates(map[string]any{
@@ -484,7 +484,7 @@ func (r *gormDocumentRepository) UpdateStatus(ctx context.Context, params Update
 	}
 
 	updated := false
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		updateTx := tx.Model(&models.Document{}).
 			Where(models.DocumentColumns.DocumentID+" = ?", params.DocumentID).
 			Where(models.DocumentColumns.Status+" <> ?", models.EntityStatusDeleted).
@@ -523,7 +523,7 @@ func (r *gormDocumentRepository) SoftDelete(ctx context.Context, documentID stri
 	}
 
 	deleted := false
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		updateTx := tx.Model(&models.Document{}).
 			Where(models.DocumentColumns.DocumentID+" = ?", documentID).
 			Where(models.DocumentColumns.Status+" <> ?", models.EntityStatusDeleted).
@@ -559,7 +559,7 @@ func (r *gormDocumentRepository) HardDelete(ctx context.Context, documentID stri
 	}
 
 	var documentDeleted bool
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		deletedDocumentCount, err := DeleteDocumentsCascadeInTx(tx, []string{normalizedDocumentID})
 		if err != nil {
 			return err
@@ -600,7 +600,7 @@ func (r *gormDocumentRepository) UpdateWithVersion(
 	contentVersion := normalizeContentVersion(document.ContentVersion, document.Version)
 
 	updated := false
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		updateTx := tx.Model(&models.Document{}).
 			Where(models.DocumentColumns.DocumentID+" = ?", document.DocumentID).
 			Where(models.DocumentColumns.Version+" = ?", baseVersion).

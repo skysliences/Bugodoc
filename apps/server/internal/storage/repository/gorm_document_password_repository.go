@@ -37,7 +37,7 @@ func (r *gormDocumentPasswordRepository) Get(ctx context.Context, documentID str
 
 func (r *gormDocumentPasswordRepository) Set(ctx context.Context, password *models.DocumentPassword) error {
 	columns := models.DocumentPasswordColumns
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		if err := tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: columns.DocumentID}},
 			DoUpdates: clause.AssignmentColumns([]string{columns.PasswordHash, columns.Generation}),
@@ -49,7 +49,7 @@ func (r *gormDocumentPasswordRepository) Set(ctx context.Context, password *mode
 }
 
 func (r *gormDocumentPasswordRepository) Delete(ctx context.Context, documentID string) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		result := tx.Where(models.DocumentPasswordColumns.DocumentID+" = ?", documentID).
 			Delete(&models.DocumentPassword{})
 		if result.Error != nil || result.RowsAffected == 0 {

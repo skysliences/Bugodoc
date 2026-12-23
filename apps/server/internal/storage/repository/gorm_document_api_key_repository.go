@@ -45,7 +45,7 @@ func (r *gormDocumentAPIKeyRepository) GetByHash(ctx context.Context, hash strin
 }
 
 func (r *gormDocumentAPIKeyRepository) Create(ctx context.Context, key *models.DocumentAPIKey, audit *models.AuditLog) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		if err := tx.Create(key).Error; err != nil {
 			return err
 		}
@@ -56,7 +56,7 @@ func (r *gormDocumentAPIKeyRepository) Create(ctx context.Context, key *models.D
 func (r *gormDocumentAPIKeyRepository) Revoke(ctx context.Context, userID, keyID string, audit *models.AuditLog) (bool, error) {
 	columns := models.DocumentAPIKeyColumns
 	removed := false
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		result := tx.Where(columns.APIKeyID+" = ?", keyID).
 			Where(columns.UserID+" = ?", userID).
 			Delete(&models.DocumentAPIKey{})

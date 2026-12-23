@@ -84,7 +84,7 @@ func (r *gormDocumentImageAssetLifecycleRepository) SyncDocumentReferences(
 		existingByKey[identityKey] = item
 	}
 
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		for _, reference := range normalizedRefs {
 			identityKey := buildDocumentImageAssetLifecycleIdentityKey(reference.StorageProvider, reference.ObjectKey)
 			if identityKey == "" {

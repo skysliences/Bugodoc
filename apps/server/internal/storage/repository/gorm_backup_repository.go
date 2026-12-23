@@ -30,7 +30,7 @@ func (r *BackupRepository) Save(
 	ctx context.Context, current *models.SystemConfig, value string, audit *models.AuditLog,
 ) (bool, error) {
 	var saved bool
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := RunTx(ctx, r.db, func(tx *gorm.DB) error {
 		now := time.Now().UTC()
 		var actor *string
 		if current != nil {

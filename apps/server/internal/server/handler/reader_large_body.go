@@ -26,7 +26,7 @@ func (*largeReaderFallback) Error() string { return "reader shell unavailable" }
 
 func (h *readerPageHandler) prepareLargeReaderResponse(
 	c *gin.Context, payload readerPagePayload, cacheable bool,
-) (html []byte, compressed bool, err error) {
+) ([]byte, bool, error) {
 	requestContext := c.Request.Context()
 	source := payload.Document.ContentMD
 	shell := payload
@@ -59,7 +59,10 @@ func (h *readerPageHandler) prepareLargeReaderResponse(
 		return page, nil
 	}
 
-	var page []byte
+	var (
+		page      []byte
+		renderErr error
+	)
 	if cacheable && h.renderCache != nil {
 		metadata, err := json.Marshal(shell)
 		if err != nil {
@@ -70,15 +73,21 @@ func (h *readerPageHandler) prepareLargeReaderResponse(
 		docID := shell.Document.ID
 		cacheKey := h.renderCache.BuildKey(docID, time.Time{}, "large-reader-body",
 			hex.EncodeToString(metadataHash[:]), hex.EncodeToString(sourceHash[:]), strconv.FormatBool(compress))
-		page, err = h.renderCache.GetOrRender(requestContext, docID, cacheKey, render)
+		page, renderErr = h.renderCache.GetOrRender(requestContext, docID, cacheKey, render)
 	} else {
-		page, err = render(requestContext)
+		page, renderErr = render(requestContext)
 	}
 	var fallback *largeReaderFallback
-	if errors.As(err, &fallback) {
-		return fallback.html, compress, nil
+	if errors.As(renderErr, &fallback) {
+		page, renderErr = fallback.html, nil
 	}
-	return page, compress, err
+	if renderErr != nil {
+		return nil, false, renderErr
+	}
+	if len(page) == 0 {
+		return nil, false, errors.New("large reader rendered an empty page")
+	}
+	return page, compress, nil
 }
 
 func (h *readerPageHandler) renderLargeReaderShell(

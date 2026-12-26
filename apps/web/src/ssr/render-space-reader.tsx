@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import katexStyleText from "katex/dist/katex.min.css?inline";
 import {
   ArrowLeft,
@@ -18,11 +19,9 @@ import {
   Search,
   Trash2
 } from "lucide-react";
-import MarkdownIt from "markdown-it";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 import { PREVIEW_BODY_CLASS, PREVIEW_BODY_ID } from "../editor/constants";
-import { parseTocFromMarkdown } from "../editor/markdown-utils";
 import { buildPreviewThemeStyleText, getPreviewThemeClassName } from "../editor/preview-style";
 import {
   BUILTIN_PREVIEW_THEME_TEMPLATES,
@@ -35,14 +34,9 @@ import { ReaderImageViewerShell } from "./ReaderImageViewerShell";
 import { READER_ASYNC_ENHANCEMENT_SCRIPT } from "./render-space-reader.async-script";
 import readerGoogleSansCodeStyleText from "./render-space-reader.font.css?inline";
 import { buildReaderMarkdownRenderer } from "./markdown-shared";
-import type { ReaderDocumentAttachmentPayload, ReaderPagePayload, ReaderTreeNode } from "./ssr-types";
+import type { ReaderDocumentAttachmentPayload, ReaderOutlineHeading, ReaderPagePayload, ReaderTreeNode } from "./ssr-types";
 
 const SEO_TITLE_SUFFIX = "bugodoc - 一个适合中小团队文档在线管理系统";
-const readerTocParser = new MarkdownIt({
-  html: false,
-  linkify: true,
-  typographer: false
-});
 
 interface ReaderOutlineItem {
   index: number;
@@ -578,11 +572,9 @@ function resolveAttachmentPreviewLabel(previewKind: ReaderDocumentAttachmentPayl
   }
 }
 
-function buildReaderOutlineItems(markdownContent: string): ReaderOutlineItem[] {
-  const parsedItems = parseTocFromMarkdown(markdownContent, readerTocParser).items;
+function buildReaderOutlineItems(tocItems: readonly ReaderOutlineHeading[]): ReaderOutlineItem[] {
   const outlineItems: ReaderOutlineItem[] = [];
-  for (let index = 0; index < parsedItems.length; index += 1) {
-    const item = parsedItems[index];
+  for (const item of tocItems) {
     const headingText = item.text.trim();
     if (!headingText) {
       continue;
@@ -600,7 +592,12 @@ function buildReaderOutlineItems(markdownContent: string): ReaderOutlineItem[] {
 export function renderSpaceReader(payload: ReaderPagePayload): SpaceReaderRenderResult {
   const startedAt = Date.now();
   const renderedAt = new Date(startedAt);
-  const payloadBytes = new TextEncoder().encode(JSON.stringify(payload)).length;
+  const hasPreRenderedLargeBody = payload.preRenderedLargeBody === true;
+  const readerState = hasPreRenderedLargeBody || payload.deferredMarkdownSource === true
+    ? { ...payload, document: { ...payload.document, contentMd: "" } }
+    : payload;
+  const serializedState = JSON.stringify(readerState);
+  const payloadBytes = Buffer.byteLength(serializedState);
   const isOfficeDocument = isOfficeDocumentFormat(payload.document.format);
   const isImportedText = payload.document.importedFileKind === "text";
   const isImportedImage = payload.document.importedFileKind === "image";
@@ -611,7 +608,6 @@ export function renderSpaceReader(payload: ReaderPagePayload): SpaceReaderRender
     fallbackToOnlyOfficeOnRenderFailure: true
   };
   const officeRenderStatus = payload.document.renderStatus ?? "idle";
-  const officeContentHtml = typeof payload.document.contentMd === "string" ? payload.document.contentMd.trim() : "";
   const useIndependentOfficeRender = isOfficeDocument && officeRendering.independentRenderEnabled === true;
   const shouldFallbackToOnlyOffice =
     useIndependentOfficeRender &&
@@ -619,7 +615,7 @@ export function renderSpaceReader(payload: ReaderPagePayload): SpaceReaderRender
     officeRendering.fallbackToOnlyOfficeOnRenderFailure === true;
   const shouldRenderOnlyOffice = isOfficeDocument && (!useIndependentOfficeRender || shouldFallbackToOnlyOffice);
   const shouldRenderLocalOfficeHtml =
-    useIndependentOfficeRender && officeRenderStatus === "success" && officeContentHtml.length > 0;
+    useIndependentOfficeRender && officeRenderStatus === "success" && Boolean(payload.document.contentMd?.trim());
   const shouldRenderOfficeStatus =
     isOfficeDocument && useIndependentOfficeRender && !shouldRenderLocalOfficeHtml && !shouldFallbackToOnlyOffice;
   const documentRouteKey = (payload.document.routeKey || payload.document.id || "").trim() || payload.document.id;
@@ -641,16 +637,22 @@ export function renderSpaceReader(payload: ReaderPagePayload): SpaceReaderRender
   const articleTitle = isSpaceDirectory ? spaceTitle : (payload.document.title.trim() || "未命名文档");
   const seoTitle = composeSEOTitle(payload.space.title || articleTitle);
   const hasDeniedAccess = Boolean(payload.access?.code?.trim());
-  const markdownRenderer = buildReaderMarkdownRenderer(payload.document.contentMd, resolvedTheme, {
-    requestOrigin: payload.requestOrigin
-  });
+  const shouldRenderMarkdown =
+    !hasDeniedAccess && !isSpaceDirectory && !isOfficeDocument && !isImportedText && !isImportedImage && !hasPreRenderedLargeBody;
+  const markdownRenderer = shouldRenderMarkdown
+    ? buildReaderMarkdownRenderer(payload.document.contentMd, resolvedTheme, {
+        requestOrigin: payload.requestOrigin,
+        highlightCodeBlocks: payload.deferredMarkdownSource !== true
+      })
+    : null;
   const updatedMeta = hasDeniedAccess ? "" : formatUpdatedMeta(payload.document.updatedAt, renderedAt);
   const authorNickname = payload.document.authorNickname.trim() || "未知作者";
   const documentMeta = `空间：${spaceTitle} · 作者：${authorNickname} · ${updatedMeta}`;
   const documentVisibilityMarker = hasDeniedAccess ? null : renderVisibilityMarker(payload.document.visibility);
-  const readerOutlineItems = hasDeniedAccess || isOfficeDocument || isImportedText || isImportedImage
-    ? []
-    : buildReaderOutlineItems(payload.document.contentMd);
+  const outlineHeadings = hasPreRenderedLargeBody && !hasDeniedAccess && !isSpaceDirectory && !isImportedText
+    ? payload.largeBodyOutline
+    : markdownRenderer?.tocItems;
+  const readerOutlineItems = buildReaderOutlineItems(outlineHeadings ?? []);
   const hasReaderOutline = readerOutlineItems.length > 0;
   const documentAttachments = hasDeniedAccess ? [] : (Array.isArray(payload.attachments) ? payload.attachments : []);
   const showSidebarTree = !shareEnabled;
@@ -670,6 +672,10 @@ export function renderSpaceReader(payload: ReaderPagePayload): SpaceReaderRender
   );
   const loginPath = `/login?redirect=${encodeURIComponent(canonicalPath)}`;
   const shouldNoIndex = isOfficeDocument || isSpaceDirectory;
+  const LargeBodyElement = isImportedText ? "pre" : "article";
+  const largeBodyClassName = isImportedText
+    ? `reader-plain-text ${PREVIEW_BODY_CLASS}`
+    : `markdown-body ${PREVIEW_BODY_CLASS} ${previewThemeClassName}`;
 
   const appMarkup = renderToStaticMarkup(
     <html lang="zh-CN">
@@ -922,7 +928,15 @@ export function renderSpaceReader(payload: ReaderPagePayload): SpaceReaderRender
                 </section>
               ) : isSpaceDirectory ? null : (
                 <>
-                  {shouldRenderOnlyOffice ? (
+                  {hasPreRenderedLargeBody ? (
+                    <LargeBodyElement
+                      id={PREVIEW_BODY_ID}
+                      className={largeBodyClassName}
+                      data-reader-large-body="1"
+                    >
+                      <template id="plaindoc-reader-large-body" />
+                    </LargeBodyElement>
+                  ) : shouldRenderOnlyOffice ? (
                     <section className="office-pane reader-office-pane" aria-label={resolveOfficeDocumentLabel(payload.document.format)}>
                       <div className="office-pane__surface">
                         <div
@@ -1000,7 +1014,7 @@ export function renderSpaceReader(payload: ReaderPagePayload): SpaceReaderRender
                     <pre id={PREVIEW_BODY_ID} className={`reader-plain-text ${PREVIEW_BODY_CLASS}`}>
                       <span>{payload.document.contentMd}</span>
                     </pre>
-                  ) : (
+                  ) : markdownRenderer ? (
                     <article
                       id={PREVIEW_BODY_ID}
                       className={`markdown-body ${PREVIEW_BODY_CLASS} ${previewThemeClassName}`}
@@ -1013,7 +1027,7 @@ export function renderSpaceReader(payload: ReaderPagePayload): SpaceReaderRender
                         {payload.document.contentMd}
                       </ReactMarkdown>
                     </article>
-                  )}
+                  ) : null}
                   {documentAttachments.length > 0 ? (
                     <section className="reader-attachments" aria-label="文档附件">
                       <div className="reader-attachments__header">
@@ -1150,7 +1164,7 @@ export function renderSpaceReader(payload: ReaderPagePayload): SpaceReaderRender
           id="plaindoc-reader-state"
           type="application/json"
           dangerouslySetInnerHTML={{
-            __html: escapeJSONForScript(JSON.stringify(payload))
+            __html: escapeJSONForScript(serializedState)
           }}
         />
         <script

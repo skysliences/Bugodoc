@@ -78,7 +78,15 @@ export interface ReaderSharePayload {
   attachmentBasePath?: string;
 }
 
+export interface ReaderOutlineHeading {
+  level: number;
+  text: string;
+}
+
 export interface ReaderPagePayload {
+  preRenderedLargeBody?: boolean;
+  deferredMarkdownSource?: boolean;
+  largeBodyOutline?: ReaderOutlineHeading[];
   exportDenied?: boolean;
   copyDenied?: boolean;
   searchEnabled?: boolean;

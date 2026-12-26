@@ -12,6 +12,8 @@ import (
 	"gorm.io/gorm"
 )
 
+var ErrReaderDocumentVersionChanged = errors.New("reader document version changed")
+
 // ReaderPageService 负责聚合阅读页 SSR 所需的数据视图。
 type ReaderPageService struct {
 	readerPageRepo         repository.ReaderPageRepository
@@ -93,7 +95,7 @@ func (s *ReaderPageService) ResolveLandingDocumentID(
 			continue
 		}
 
-		_, readErr := s.visibilityService.GetDocument(ctx, *documentID, normalizedViewerUserID)
+		readErr := s.visibilityService.AuthorizeDocumentRead(ctx, *documentID, normalizedViewerUserID)
 		if readErr == nil {
 			return resolveReaderDocumentRouteKey(*documentID, row.ReaderSlug), nil
 		}
@@ -129,13 +131,32 @@ func (s *ReaderPageService) ResolveDocumentExportAccess(ctx context.Context, spa
 	return documentID, allowed, err
 }
 
+// ReadAuthorizedMarkdownExport reads the source after the caller has verified export and password grants.
+func (s *ReaderPageService) ReadAuthorizedMarkdownExport(ctx context.Context, spaceID, documentID string, expectedVersion int) (string, error) {
+	document, err := s.loadDocumentRow(ctx, documentID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", ErrDocumentNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	if document.SpaceID != spaceID || models.IsOfficeDocumentFormat(document.Format) ||
+		document.ImportedFileKind == models.ImportedFileKindImage || document.ImportedFileKind == models.ImportedFileKindUnsupported {
+		return "", ErrDocumentNotFound
+	}
+	if expectedVersion > 0 && document.ContentVersion != expectedVersion {
+		return "", ErrReaderDocumentVersionChanged
+	}
+	return document.ContentMD, nil
+}
+
 // ResolveDocumentReadAccess checks ordinary reader access before accepting an unlock form.
 func (s *ReaderPageService) ResolveDocumentReadAccess(ctx context.Context, spaceID, routeKey, viewerID string) (string, error) {
 	documentID, _, err := s.resolveDocumentInSpace(ctx, spaceID, routeKey)
 	if err != nil {
 		return "", err
 	}
-	if _, err := s.visibilityService.GetDocument(ctx, documentID, viewerID); err != nil {
+	if err := s.visibilityService.AuthorizeDocumentRead(ctx, documentID, viewerID); err != nil {
 		return "", err
 	}
 	return documentID, nil
@@ -156,20 +177,20 @@ func (s *ReaderPageService) ResolveImportedOriginalDownloadAccess(ctx context.Co
 	return documentID, nil
 }
 
-func (s *ReaderPageService) resolveDocumentInSpace(ctx context.Context, spaceID, routeKey string) (string, repository.ReaderPageDocumentRecord, error) {
+func (s *ReaderPageService) resolveDocumentInSpace(ctx context.Context, spaceID, routeKey string) (string, *repository.ReaderPageDocumentRecord, error) {
 	documentID, err := s.resolveDocumentID(ctx, spaceID, routeKey)
 	if err != nil {
-		return "", repository.ReaderPageDocumentRecord{}, err
+		return "", nil, err
 	}
-	row, err := s.loadDocumentRow(ctx, documentID)
+	row, err := s.readerPageRepo.GetDocumentMetadataByDocumentID(ctx, documentID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", row, ErrDocumentNotFound
+		return "", nil, ErrDocumentNotFound
 	}
 	if err != nil {
-		return "", row, err
+		return "", nil, err
 	}
-	if row.SpaceID != spaceID {
-		return "", row, ErrDocumentNotFound
+	if row == nil || row.SpaceID != spaceID {
+		return "", nil, ErrDocumentNotFound
 	}
 	return documentID, row, nil
 }
@@ -204,7 +225,7 @@ func (s *ReaderPageService) BuildPage(
 	if err != nil {
 		return ReaderPageViewModel{}, err
 	}
-	if _, err := s.visibilityService.GetDocument(ctx, resolvedDocumentID, normalizedViewerUserID); err != nil {
+	if err := s.visibilityService.AuthorizeDocumentRead(ctx, resolvedDocumentID, normalizedViewerUserID); err != nil {
 		return ReaderPageViewModel{}, err
 	}
 

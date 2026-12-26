@@ -113,6 +113,14 @@ func TestRouter_DocumentPasswordGatesReaderAndExistingShare(t *testing.T) {
 		decodeJSONResultCode(t, blocked.Body.Bytes()) != 4033 {
 		t.Fatalf("expected lock to protect reader export: %d %s", blocked.Code, blocked.Body.String())
 	}
+	expectSourceDenied := func(path string, cookies ...*http.Cookie) {
+		t.Helper()
+		result := makeRequest(http.MethodPost, path+"?format=markdown&contentVersion=999", "", "", "", cookies...)
+		if result.Code != http.StatusForbidden || strings.Contains(result.Body.String(), documentContent) {
+			t.Fatalf("expected Markdown source to stay private: %d %s", result.Code, result.Body.String())
+		}
+	}
+	expectSourceDenied(readerExportPath)
 	if invalid := unlock(readerPath, "incorrect-password"); invalid.Code != http.StatusForbidden ||
 		!strings.Contains(invalid.Body.String(), "密码不正确") || len(invalid.Result().Cookies()) != 0 {
 		t.Fatalf("expected invalid password to be rejected: %d %s", invalid.Code, invalid.Body.String())
@@ -132,6 +140,7 @@ func TestRouter_DocumentPasswordGatesReaderAndExistingShare(t *testing.T) {
 		decodeJSONResultCode(t, blocked.Body.Bytes()) != 4033 {
 		t.Fatalf("expected lock to protect share export: %d %s", blocked.Code, blocked.Body.String())
 	}
+	expectSourceDenied(shareExportPath, shareCookies...)
 
 	unlocked := unlock(readerPath, documentSecret)
 	grant := unlocked.Result().Cookies()
@@ -147,8 +156,53 @@ func TestRouter_DocumentPasswordGatesReaderAndExistingShare(t *testing.T) {
 			t.Fatalf("expected password-verified document page: %s %d %s", path, page.Code, page.Body.String())
 		}
 	}
+	expectSourceDenied(shareExportPath, grant...)
+	authorizedCookies := append(append([]*http.Cookie{}, grant...), shareCookies...)
+	expectExportedSource := func(path, query, content string) {
+		t.Helper()
+		result := makeRequest(http.MethodPost, path+query, "", "", "", authorizedCookies...)
+		if result.Code != http.StatusOK || !strings.Contains(result.Header().Get("Cache-Control"), "no-store") {
+			t.Fatalf("expected non-cacheable Markdown export after unlock: %d %s", result.Code, result.Body.String())
+		}
+		decoded := decodeJSONResultData[struct {
+			ContentMD *string `json:"contentMd"`
+		}](t, result.Body.Bytes())
+		if decoded.ContentMD == nil || *decoded.ContentMD != content {
+			t.Fatalf("expected original Markdown in %s", path)
+		}
+	}
+	for _, path := range []string{readerExportPath, shareExportPath} {
+		if result := get(path+"?format=markdown&contentVersion=999", authorizedCookies...); result.Code != http.StatusOK ||
+			strings.Contains(result.Body.String(), "contentMd") {
+			t.Fatalf("expected GET to check access without returning Markdown: %d %s", result.Code, result.Body.String())
+		}
+		expectExportedSource(path, "?format=markdown", documentContent)
+		expectExportedSource(path, "?format=markdown&contentVersion=1", documentContent)
+		if invalid := makeRequest(http.MethodPost, path+"?format=markdown&contentVersion=0", "", "", "", authorizedCookies...); invalid.Code != http.StatusBadRequest {
+			t.Fatalf("expected an invalid version to fail: %d %s", invalid.Code, invalid.Body.String())
+		}
+	}
+
+	const updatedContent = documentContent + "\n\n更新后的正文"
+	if err := database.ORM.Model(&models.Document{}).Where(models.DocumentColumns.DocumentID+" = ?", docID).
+		Updates(map[string]any{
+			models.DocumentColumns.ContentMD:      updatedContent,
+			models.DocumentColumns.ContentVersion: 2,
+		}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{readerExportPath, shareExportPath} {
+		stale := makeRequest(http.MethodPost, path+"?format=markdown&contentVersion=1", "", "", "", authorizedCookies...)
+		if stale.Code != http.StatusConflict || !strings.Contains(stale.Body.String(), "文档已更新") ||
+			strings.Contains(stale.Body.String(), "contentMd") || strings.Contains(stale.Body.String(), documentContent) {
+			t.Fatalf("expected Markdown from a changed revision to be rejected: %d %s", stale.Code, stale.Body.String())
+		}
+		expectExportedSource(path, "?format=markdown&contentVersion=2", updatedContent)
+	}
 
 	setGeneration()
+	expectSourceDenied(readerExportPath, grant...)
+	expectSourceDenied(shareExportPath, append(append([]*http.Cookie{}, grant...), shareCookies...)...)
 	expectGate(get(readerPath, grant...), readerPath+"/unlock")
 	expectGate(get(sharePath, append(grant, shareCookies...)...), sharePath+"/unlock")
 

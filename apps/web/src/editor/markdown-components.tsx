@@ -113,6 +113,7 @@ interface BuildMarkdownComponentsOptions {
   requestOrigin?: string;
   preRenderedMermaidMap?: ReadonlyMap<string, MermaidRenderResult>;
   includeMermaidSourcePayload?: boolean;
+  highlightCodeBlocks?: boolean;
 }
 
 interface MermaidBlockProps {
@@ -439,7 +440,8 @@ export function buildMarkdownComponents({
   onTocNavigate,
   requestOrigin,
   preRenderedMermaidMap,
-  includeMermaidSourcePayload = false
+  includeMermaidSourcePayload = false,
+  highlightCodeBlocks = true
 }: BuildMarkdownComponentsOptions): Components {
   const syntaxTheme =
     PREVIEW_SYNTAX_THEMES[activePreviewTheme.syntaxTheme] ?? PREVIEW_SYNTAX_THEMES["one-light"];
@@ -575,16 +577,24 @@ export function buildMarkdownComponents({
       return (
         <div className="code-block-copy-shell" {...anchorDataAttributes}>
           <CodeBlockCopyButton codeText={codeText} />
-          <SyntaxHighlighter
-            language={language}
-            style={syntaxTheme}
-            PreTag={PreTag}
-            useInlineStyles
-            wrapLongLines
-            codeTagProps={codeTagProps as unknown as ComponentPropsWithoutRef<"code">}
-          >
-            {codeText}
-          </SyntaxHighlighter>
+          {highlightCodeBlocks ? (
+            <SyntaxHighlighter
+              language={language}
+              style={syntaxTheme}
+              PreTag={PreTag}
+              useInlineStyles
+              wrapLongLines
+              codeTagProps={codeTagProps as unknown as ComponentPropsWithoutRef<"code">}
+            >
+              {codeText}
+            </SyntaxHighlighter>
+          ) : (
+            <PreTag style={syntaxTheme['pre[class*="language-"]']}>
+              <code {...codeTagProps} style={{ whiteSpace: "pre-wrap", ...codeTagProps.style }}>
+                {codeText}
+              </code>
+            </PreTag>
+          )}
         </div>
       );
     },

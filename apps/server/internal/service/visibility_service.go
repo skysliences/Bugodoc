@@ -137,7 +137,20 @@ func (s *VisibilityService) GetDocument(
 	documentID string,
 	viewerUserID string,
 ) (*models.Document, error) {
-	document, err := s.getDocument(ctx, documentID, viewerUserID, true)
+	return s.getPreviewableDocument(ctx, documentID, viewerUserID, true)
+}
+
+// AuthorizeDocumentRead checks standard reader access without fetching the document body.
+func (s *VisibilityService) AuthorizeDocumentRead(ctx context.Context, documentID, viewerUserID string) error {
+	_, err := s.getPreviewableDocument(ctx, documentID, viewerUserID, false)
+	return err
+}
+
+func (s *VisibilityService) getPreviewableDocument(ctx context.Context, documentID, viewerUserID string, includeContent bool) (*models.Document, error) {
+	document, err := s.getDocumentFields(ctx, documentID, viewerUserID, documentReadOptions{
+		allowAdminReview: true,
+		includeContent:   includeContent,
+	})
 	if err == nil && document.ImportedFileKind == models.ImportedFileKindUnsupported {
 		return nil, ErrDocumentNotFound
 	}
@@ -146,7 +159,7 @@ func (s *VisibilityService) GetDocument(
 
 // GetReadableDocument includes uploaded files that have no browser preview.
 func (s *VisibilityService) GetReadableDocument(ctx context.Context, documentID, viewerUserID string) (*models.Document, error) {
-	return s.getDocument(ctx, documentID, viewerUserID, true)
+	return s.getDocumentFields(ctx, documentID, viewerUserID, documentReadOptions{allowAdminReview: true, includeContent: true})
 }
 
 // ListReadableSpaces returns the accessible spaces even when they contain no readable documents.
@@ -260,17 +273,26 @@ func (s *VisibilityService) ImportedOriginalDownloadURLs(
 	return urls, nil
 }
 
-func (s *VisibilityService) getDocument(
+type documentReadOptions struct {
+	allowAdminReview bool
+	includeContent   bool
+}
+
+func (s *VisibilityService) getDocument(ctx context.Context, documentID, viewerUserID string, allowAdminReview bool) (*models.Document, error) {
+	return s.getDocumentFields(ctx, documentID, viewerUserID, documentReadOptions{allowAdminReview: allowAdminReview})
+}
+
+func (s *VisibilityService) getDocumentFields(
 	ctx context.Context,
 	documentID string,
 	viewerUserID string,
-	allowAdminReview bool,
+	options documentReadOptions,
 ) (*models.Document, error) {
 	if s == nil || s.spaceRepo == nil || s.documentRepo == nil {
 		return nil, errors.New("visibility service dependencies are nil")
 	}
 
-	documentAccess, err := s.getActiveDocument(ctx, documentID)
+	documentAccess, err := s.getActiveDocumentFields(ctx, documentID, options.includeContent)
 	if err != nil {
 		return nil, err
 	}
@@ -287,7 +309,7 @@ func (s *VisibilityService) getDocument(
 		return nil, err
 	}
 	if permission != nil && permission.AccessDenied {
-		if !allowAdminReview {
+		if !options.allowAdminReview {
 			return nil, ErrDocumentAccessDenied
 		}
 		canReview, err := s.CanReviewAllDocuments(ctx, trimmedViewerUserID)
@@ -367,7 +389,15 @@ func (s *VisibilityService) UpdateDocumentVisibility(
 func (s *VisibilityService) getActiveDocument(
 	ctx context.Context, documentID string,
 ) (*repository.DocumentAccessInfo, error) {
-	documentAccess, err := s.documentRepo.GetAccessByDocumentID(ctx, documentID)
+	return s.getActiveDocumentFields(ctx, documentID, false)
+}
+
+func (s *VisibilityService) getActiveDocumentFields(ctx context.Context, documentID string, includeContent bool) (*repository.DocumentAccessInfo, error) {
+	load := s.documentRepo.GetAccessMetadataByDocumentID
+	if includeContent {
+		load = s.documentRepo.GetAccessByDocumentID
+	}
+	documentAccess, err := load(ctx, documentID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrDocumentNotFound

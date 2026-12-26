@@ -1657,6 +1657,13 @@ body.office-xlsx-fullscreen-active {
   padding: 20px 24px 30px;
 }
 
+@media screen {
+  [data-reader-large-body="1"] > :where(p, pre, ul, ol, blockquote, table, .code-block-copy-shell) {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 2em;
+  }
+}
+
 #plaindoc-preview-body>.office-xlsx-reader:first-child {
   margin: -20px -24px -30px;
   border-radius: 0 0 16px 16px;

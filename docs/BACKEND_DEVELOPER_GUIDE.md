@@ -639,6 +639,13 @@ ONLYOFFICE 一等文档规则：
 2. 失败策略：`pool.Render` 对“worker 不可用错误”先尝试一次重启再重试。
 3. `reader_page_handler` 里有 fallback HTML，避免读页面完全不可用。
 
+### 7.4.1 大正文阅读
+
+1. 阅读页权限查询只读取元数据，正文在权限检查后由阅读视图读取一次。普通文档和分享继续校验可见性、阅读权限与查看密码。
+2. 正文达到 128 KiB 时，标准 Markdown/GFM 和导入的纯文本由 Go 渲染完整正文，只将页面外壳与最多 120 项大纲发送给 Worker。代码块保留复制入口。包含公式、Mermaid、原生 HTML 或应用专用 Markdown 标记的正文继续走既有插件链，并受原 Worker 上限约束。此策略仅用于网页阅读和分享。
+3. 客户端接受 gzip 时，大正文的完整阅读 HTML 以 gzip 返回。阅读缓存按正文、页面元数据及传输编码区分，并继续受总量与单条大小约束。权限和密码在每次请求中检查，缓存仅用于服务端渲染结果。
+4. 大正文的页面状态省略 Markdown 原文。用户主动导出 Markdown 时，现有阅读或分享的 `POST .../export-access?format=markdown` 会在重新校验权限和密码后返回 `data.contentMd`。请求可附带页面的 `contentVersion`，版本变化时返回 409，提示刷新后再导出。其他导出和权限检查继续使用原有响应。
+
 ### 7.5 EPUB 导出复用 SSR 的边界
 
 1. EPUB Markdown 章节必须通过阅读页 SSR Worker 渲染，后端提取 `#plaindoc-preview-body` 写入 EPUB。

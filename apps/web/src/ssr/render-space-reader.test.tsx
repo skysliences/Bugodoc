@@ -139,6 +139,71 @@ describe("renderSpaceReader", () => {
     expect(result.html).not.toContain('data-reader-office-editor="1"');
   });
 
+  it("uses the same headings for the sidebar and the inline Markdown contents", () => {
+    const payload = createPayload("markdown");
+    payload.document.contentMd = "# Overview\n\n[TOC]\n\n```\n# Not a heading\n```\n\nSecond section\n--------------";
+
+    const { html } = renderSpaceReader(payload);
+    const reader = new DOMParser().parseFromString(html, "text/html");
+    const labels = (selector: string) =>
+      Array.from(reader.querySelectorAll(selector), (element) => element.textContent?.trim());
+    expect(labels('[data-reader-hook="outline-link"]')).toEqual(["Overview", "Second section"]);
+    expect(labels(".toc-inline__button")).toEqual(["Overview", "Second section"]);
+  });
+
+  it("renders the large-body insertion point without serializing the document source", () => {
+    const payload = {
+      ...createPayload("markdown"),
+      preRenderedLargeBody: true,
+      deferredMarkdownSource: true,
+      largeBodyOutline: [{ level: 2, text: "First heading" }, { level: 3, text: "Second heading" }]
+    };
+    payload.document.contentMd = "# This Markdown must not be in the reader shell";
+
+    const { html } = renderSpaceReader(payload);
+    const reader = new DOMParser().parseFromString(html, "text/html");
+    expect(reader.querySelector('article#plaindoc-preview-body[data-reader-large-body="1"] > template')?.id)
+      .toBe("plaindoc-reader-large-body");
+    const outlineLinks = Array.from(reader.querySelectorAll('[data-reader-hook="outline-link"]'));
+    expect(outlineLinks.map((link) => link.getAttribute("data-outline-index"))).toEqual(["0", "1"]);
+    expect(outlineLinks.map((link) => link.textContent?.trim())).toEqual(["First heading", "Second heading"]);
+    expect(html).toContain('<template id="plaindoc-reader-large-body"></template>');
+    expect(html).not.toContain("This Markdown must not be in the reader shell");
+    expect(reader.querySelector("#plaindoc-reader-state")?.textContent).toContain('"deferredMarkdownSource":true');
+  });
+
+  it("keeps imported large plain text in the original preformatted reader surface", () => {
+    const payload = { ...createPayload("markdown"), preRenderedLargeBody: true };
+    payload.document.importedFileKind = "text";
+    payload.document.contentMd = "private plain-text source";
+
+    const { html } = renderSpaceReader(payload);
+    const reader = new DOMParser().parseFromString(html, "text/html");
+    expect(reader.querySelector('pre#plaindoc-preview-body.reader-plain-text[data-reader-large-body="1"] > template')?.id)
+      .toBe("plaindoc-reader-large-body");
+    expect(html).not.toContain("private plain-text source");
+  });
+
+  it("renders readable and copyable code without Prism tokens on the large Markdown SSR path", () => {
+    const payload = createPayload("markdown");
+    const code = 'const result = "<b>";';
+    payload.document.contentMd = ["~~~javascript", code, "~~~", "", "~~~mermaid", "graph TD; A-->B", "~~~"].join("\n");
+
+    const parse = () => new DOMParser().parseFromString(renderSpaceReader(payload).html, "text/html");
+    const originalReader = parse();
+    const originalCode = originalReader.querySelector('[data-code-copy-source="1"]');
+    expect(originalCode?.querySelector("span")).not.toBeNull();
+
+    payload.deferredMarkdownSource = true;
+    const reader = parse();
+    const renderedCode = reader.querySelector('[data-code-copy-source="1"]');
+    expect(renderedCode?.textContent).toBe(code);
+    expect(renderedCode?.childElementCount).toBe(0);
+    expect(renderedCode?.closest("pre")?.getAttribute("style")).toBe(originalCode?.closest("pre")?.getAttribute("style"));
+    expect(reader.querySelector('[data-code-copy-button="1"]')).not.toBeNull();
+    expect(reader.querySelector('[data-reader-mermaid-source="1"]')?.textContent).toContain("graph TD; A-->B");
+  });
+
   it.each([false, true])("preserves single Markdown line breaks with sharing enabled = %s", (shareEnabled) => {
     const payload = createPayload("markdown", { shareEnabled });
     payload.document.contentMd = "1\n2\n3\n4\n5\n6";

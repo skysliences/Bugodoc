@@ -21,6 +21,7 @@ interface CreateMarkdownComponentsInput {
   requestOrigin?: string;
   preRenderedMermaidMap?: ReadonlyMap<string, MermaidRenderResult>;
   includeMermaidSourcePayload?: boolean;
+  highlightCodeBlocks?: boolean;
 }
 
 interface CreateSharedRemarkPluginsOptions {
@@ -115,6 +116,7 @@ export function createSharedMarkdownComponents(input: CreateMarkdownComponentsIn
     onTocNavigate: input.onTocNavigate,
     requestOrigin: input.requestOrigin,
     preRenderedMermaidMap: input.preRenderedMermaidMap,
-    includeMermaidSourcePayload: input.includeMermaidSourcePayload
+    includeMermaidSourcePayload: input.includeMermaidSourcePayload,
+    highlightCodeBlocks: input.highlightCodeBlocks
   });
 }

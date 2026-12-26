@@ -98,7 +98,7 @@ func allowOfficePreviewAttribute(node *html.Node, attribute html.Attribute, imag
 	case "viewBox", "fill", "d", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin":
 		return node.Namespace == "svg" && !strings.ContainsAny(attribute.Val, "()\\")
 	case "href":
-		return node.Data == "a" && isOfficePreviewURL(attribute.Val, true)
+		return node.Data == "a" && isSafePreviewURL(attribute.Val, true)
 	case "src":
 		return node.Data == "img" && allowOfficePreviewImage(attribute.Val, imageBudget)
 	case "style":
@@ -112,7 +112,7 @@ func allowOfficePreviewAttribute(node *html.Node, attribute html.Attribute, imag
 func allowOfficePreviewImage(raw string, imageBudget *int) bool {
 	value := strings.TrimSpace(raw)
 	if !strings.HasPrefix(strings.ToLower(value), "data:") {
-		return isOfficePreviewURL(value, false)
+		return isSafePreviewURL(value, false)
 	}
 	header, data, found := strings.Cut(value, ",")
 	if !found || data == "" || len(value) > *imageBudget {
@@ -127,7 +127,7 @@ func allowOfficePreviewImage(raw string, imageBudget *int) bool {
 	}
 }
 
-func isOfficePreviewURL(raw string, allowContactLinks bool) bool {
+func isSafePreviewURL(raw string, allowContactLinks bool) bool {
 	value := strings.TrimSpace(raw)
 	if value == "" || strings.ContainsRune(value, '\\') || strings.IndexFunc(value, unicode.IsControl) >= 0 {
 		return false

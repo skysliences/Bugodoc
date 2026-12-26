@@ -76,6 +76,7 @@ func TestRouter_WorkspaceCollaboration(t *testing.T) {
 	request(http.MethodPut, permissionPath, ownerToken, `{"exportDenied":true}`, http.StatusOK)
 	request(http.MethodGet, exportPath, memberToken, "", http.StatusForbidden)
 	request(http.MethodPost, exportPath, memberToken, "", http.StatusForbidden)
+	request(http.MethodPost, exportPath+"?format=markdown", memberToken, "", http.StatusForbidden)
 	request(http.MethodGet, exportPath, ownerToken, "", http.StatusOK)
 	request(http.MethodGet, docPath, memberToken, "", http.StatusOK)
 	request(http.MethodPut, docPath, memberToken, `{"contentMd":"仍不可保存","baseVersion":1}`, http.StatusForbidden)

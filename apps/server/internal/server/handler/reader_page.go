@@ -49,23 +49,26 @@ type readerPageViewerIdentity struct {
 }
 
 type readerPagePayload struct {
-	ExportDenied          bool                                        `json:"exportDenied,omitempty"`
-	CopyDenied            bool                                        `json:"copyDenied,omitempty"`
-	TrackDocumentActivity bool                                        `json:"trackDocumentActivity,omitempty"`
-	SearchEnabled         bool                                        `json:"searchEnabled,omitempty"`
-	CreateDocumentURL     string                                      `json:"createDocumentUrl,omitempty"`
-	EditURL               string                                      `json:"editUrl,omitempty"`
-	Space                 service.ReaderSpaceViewModel                `json:"space"`
-	Document              service.ReaderDocumentViewModel             `json:"document"`
-	Attachments           []service.ReaderDocumentAttachmentViewModel `json:"attachments"`
-	Tree                  []service.ReaderTreeNodeViewModel           `json:"tree"`
-	ActiveDocID           string                                      `json:"activeDocId"`
-	RequestOrigin         string                                      `json:"requestOrigin,omitempty"`
-	Viewer                readerPageViewerIdentity                    `json:"viewer"`
-	OfficeRendering       readerPageOfficeRenderingState              `json:"officeRendering"`
-	localOfficeFallback   bool
-	Access                *readerPageAccessState `json:"access,omitempty"`
-	Share                 *readerPageShareState  `json:"share,omitempty"`
+	ExportDenied           bool                                        `json:"exportDenied,omitempty"`
+	CopyDenied             bool                                        `json:"copyDenied,omitempty"`
+	TrackDocumentActivity  bool                                        `json:"trackDocumentActivity,omitempty"`
+	SearchEnabled          bool                                        `json:"searchEnabled,omitempty"`
+	PreRenderedLargeBody   bool                                        `json:"preRenderedLargeBody,omitempty"`
+	DeferredMarkdownSource bool                                        `json:"deferredMarkdownSource,omitempty"`
+	LargeBodyOutline       []service.LargeReaderHeading                `json:"largeBodyOutline,omitempty"`
+	CreateDocumentURL      string                                      `json:"createDocumentUrl,omitempty"`
+	EditURL                string                                      `json:"editUrl,omitempty"`
+	Space                  service.ReaderSpaceViewModel                `json:"space"`
+	Document               service.ReaderDocumentViewModel             `json:"document"`
+	Attachments            []service.ReaderDocumentAttachmentViewModel `json:"attachments"`
+	Tree                   []service.ReaderTreeNodeViewModel           `json:"tree"`
+	ActiveDocID            string                                      `json:"activeDocId"`
+	RequestOrigin          string                                      `json:"requestOrigin,omitempty"`
+	Viewer                 readerPageViewerIdentity                    `json:"viewer"`
+	OfficeRendering        readerPageOfficeRenderingState              `json:"officeRendering"`
+	localOfficeFallback    bool
+	Access                 *readerPageAccessState `json:"access,omitempty"`
+	Share                  *readerPageShareState  `json:"share,omitempty"`
 }
 
 type readerPageAccessState struct {
@@ -522,6 +525,41 @@ func (h *readerPageHandler) renderReaderPayload(
 	}
 	applyReaderBrowserCacheHeaders(c)
 
+	if payload.Access == nil && payload.Document.ID != "" && !models.IsOfficeDocumentFormat(payload.Document.Format) &&
+		service.IsLargeReaderBody(payload.Document.ContentMD) {
+		plainText := payload.Document.ImportedFileKind == models.ImportedFileKindText
+		markdown := payload.Document.ImportedFileKind == ""
+		payload.DeferredMarkdownSource = plainText || markdown
+		if plainText || markdown {
+			page, compressed, err := h.prepareLargeReaderResponse(c, payload, cacheable)
+			if err == nil {
+				if compressed {
+					c.Header("Content-Encoding", "gzip")
+				}
+				c.Data(statusCode, "text/html; charset=utf-8", page)
+				return
+			}
+			if !errors.Is(err, service.ErrLargeReaderNeedsSSR) {
+				h.logError("large reader body render failed", err, "space_id", spaceID, "document_id", documentID)
+			}
+		}
+	}
+	compress := payload.DeferredMarkdownSource && acceptsReaderGzip(c.GetHeader("Accept-Encoding"))
+	if payload.DeferredMarkdownSource {
+		appendVaryHeader(c, "Accept-Encoding")
+	}
+	writePage := func(html []byte, alreadyCompressed bool) {
+		if compress && !alreadyCompressed {
+			if compressed, err := gzipReaderHTML(html); err == nil {
+				html, alreadyCompressed = compressed, true
+			}
+		}
+		if alreadyCompressed {
+			c.Header("Content-Encoding", "gzip")
+		}
+		c.Data(statusCode, "text/html; charset=utf-8", html)
+	}
+
 	if h.dispatcher != nil {
 		renderPayload := payload
 		if cacheable {
@@ -533,18 +571,22 @@ func (h *readerPageHandler) renderReaderPayload(
 			h.logError("marshal reader page payload failed", marshalErr, "space_id", spaceID, "document_id", documentID)
 		} else {
 			if cacheable && h.renderCache != nil {
-				cacheKey := buildReaderRenderCacheKey(h.renderCache, documentID, payloadBytes)
+				cacheKey := buildReaderRenderCacheKey(h.renderCache, documentID, payloadBytes, compress)
 				if cacheKey != "" {
 					cachedHTML, cacheErr := h.renderCache.GetOrRender(
 						c.Request.Context(),
 						strings.TrimSpace(documentID),
 						cacheKey,
 						func(ctx context.Context) ([]byte, error) {
-							return h.renderReaderPayloadByDispatcher(ctx, payloadBytes)
+							html, err := h.renderReaderPayloadByDispatcher(ctx, payloadBytes)
+							if err == nil && len(html) > 0 && compress {
+								return gzipReaderHTML(html)
+							}
+							return html, err
 						},
 					)
 					if cacheErr == nil && len(cachedHTML) > 0 {
-						c.Data(statusCode, "text/html; charset=utf-8", cachedHTML)
+						writePage(cachedHTML, compress)
 						return
 					}
 					if cacheErr != nil {
@@ -558,6 +600,10 @@ func (h *readerPageHandler) renderReaderPayload(
 							cacheErr.Error(),
 						)
 					}
+					// A failed cache fill already tried the renderer. Do not queue the same
+					// oversized or timed-out payload on the worker a second time.
+					writePage([]byte(buildReaderFallbackHTML(payload)), false)
+					return
 				}
 			}
 
@@ -566,7 +612,7 @@ func (h *readerPageHandler) renderReaderPayload(
 				payloadBytes,
 			)
 			if renderErr == nil && len(renderedHTML) > 0 {
-				c.Data(statusCode, "text/html; charset=utf-8", renderedHTML)
+				writePage(renderedHTML, false)
 				return
 			}
 			if renderErr != nil {
@@ -594,7 +640,7 @@ func (h *readerPageHandler) renderReaderPayload(
 		}
 	}
 
-	c.Data(statusCode, "text/html; charset=utf-8", []byte(buildReaderFallbackHTML(payload)))
+	writePage([]byte(buildReaderFallbackHTML(payload)), false)
 }
 
 func applyReaderBrowserCacheHeaders(c *gin.Context) {
@@ -639,6 +685,7 @@ func buildReaderRenderCacheKey(
 	cache *rendercache.Cache,
 	documentID string,
 	payloadBytes []byte,
+	compress bool,
 ) string {
 	if cache == nil {
 		return ""
@@ -648,10 +695,15 @@ func buildReaderRenderCacheKey(
 		return ""
 	}
 	payloadHash := sha256.Sum256(payloadBytes)
+	encoding := "identity"
+	if compress {
+		encoding = "gzip"
+	}
 	return cache.BuildKey(
 		normalizedDocumentID,
 		time.Time{},
 		hex.EncodeToString(payloadHash[:]),
+		encoding,
 	)
 }
 
@@ -883,6 +935,10 @@ func resolveReaderErrorMessage(renderError *protocol.RenderError) string {
 }
 
 func buildReaderFallbackHTML(payload readerPagePayload) string {
+	return buildReaderFallbackHTMLWithBody(payload, "")
+}
+
+func buildReaderFallbackHTMLWithBody(payload readerPagePayload, renderedBody string) string {
 	pageTitle := strings.TrimSpace(payload.Space.Title)
 	if pageTitle == "" {
 		pageTitle = config.ProductName + " 阅读页"
@@ -904,7 +960,11 @@ func buildReaderFallbackHTML(payload readerPagePayload) string {
 		isAccessDenied = accessTitle != "" || accessDescription != ""
 	}
 
-	stateJSONBytes, err := json.Marshal(payload)
+	state := payload
+	if state.DeferredMarkdownSource || state.PreRenderedLargeBody {
+		state.Document.ContentMD = ""
+	}
+	stateJSONBytes, err := json.Marshal(state)
 	if err != nil {
 		stateJSONBytes = []byte("{}")
 	}
@@ -913,7 +973,6 @@ func buildReaderFallbackHTML(payload readerPagePayload) string {
 	escapedPageTitle := template.HTMLEscapeString(composeSEOTitle(pageTitle))
 	escapedDocumentTitle := template.HTMLEscapeString(documentTitle)
 	escapedSpaceName := template.HTMLEscapeString(spaceName)
-	escapedDocument := template.HTMLEscapeString(payload.Document.ContentMD)
 	escapedAccessTitle := template.HTMLEscapeString(accessTitle)
 	escapedAccessDescription := template.HTMLEscapeString(accessDescription)
 	robotsMeta := ""
@@ -922,7 +981,10 @@ func buildReaderFallbackHTML(payload readerPagePayload) string {
 		robotsMeta = `    <meta name="robots" content="noindex, nofollow" />`
 	}
 
-	bodyContent := fmt.Sprintf("<pre>%s</pre>", escapedDocument)
+	bodyContent := renderedBody
+	if bodyContent == "" {
+		bodyContent = "<pre>" + template.HTMLEscapeString(payload.Document.ContentMD) + "</pre>"
+	}
 	if payload.localOfficeFallback {
 		bodyContent = payload.Document.ContentMD
 	} else if models.IsOfficeDocumentFormat(payload.Document.Format) && payload.Document.RenderError != "" {

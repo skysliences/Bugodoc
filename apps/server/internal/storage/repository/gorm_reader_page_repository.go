@@ -135,6 +135,14 @@ func (r *gormReaderPageRepository) GetDocumentByDocumentID(
 	ctx context.Context,
 	documentID string,
 ) (*ReaderPageDocumentRecord, error) {
+	return r.getDocumentByDocumentID(ctx, documentID, true)
+}
+
+func (r *gormReaderPageRepository) GetDocumentMetadataByDocumentID(ctx context.Context, documentID string) (*ReaderPageDocumentRecord, error) {
+	return r.getDocumentByDocumentID(ctx, documentID, false)
+}
+
+func (r *gormReaderPageRepository) getDocumentByDocumentID(ctx context.Context, documentID string, includeContent bool) (*ReaderPageDocumentRecord, error) {
 	if r == nil || r.db == nil {
 		return nil, fmt.Errorf("reader page repository db is nil")
 	}
@@ -144,31 +152,35 @@ func (r *gormReaderPageRepository) GetDocumentByDocumentID(
 		return nil, gorm.ErrRecordNotFound
 	}
 
+	columns := []string{
+		"d." + models.DocumentColumns.DocumentID + " AS document_id",
+		"d." + models.DocumentColumns.NodeID + " AS node_id",
+		"n." + models.NodeColumns.ReaderSlug + " AS reader_slug",
+		"d." + models.DocumentColumns.ThemeID + " AS theme_id",
+		"d." + models.DocumentColumns.Format + " AS format",
+		qualifiedColumn("n", models.NodeColumns.ImportedFileKind),
+		"d." + models.DocumentColumns.Visibility + " AS visibility",
+		"d." + models.DocumentColumns.Title + " AS title",
+		"d." + models.DocumentColumns.RenderStatus + " AS render_status",
+		"d." + models.DocumentColumns.RenderError + " AS render_error",
+		"d." + models.DocumentColumns.RenderedAt + " AS rendered_at_raw",
+		"d." + models.DocumentColumns.Version + " AS version",
+		"d." + models.DocumentColumns.SourceBlobID + " AS source_blob_id",
+		"d." + models.DocumentColumns.SourceFileName + " AS source_file_name",
+		"d." + models.DocumentColumns.SourceMimeType + " AS source_mime_type",
+		"d." + models.DocumentColumns.ContentVersion + " AS content_version",
+		"COALESCE(NULLIF(TRIM(u_creator." + models.UserColumns.Name + "), ''), '未知作者') AS author_nickname",
+		"d." + models.DocumentColumns.UpdatedAt + " AS updated_at_raw",
+		"n." + models.NodeColumns.SpaceID + " AS space_id",
+	}
+	if includeContent {
+		columns = append(columns, qualifiedColumn("d", models.DocumentColumns.ContentMD))
+	}
+
 	var row readerPageDocumentRow
 	err := r.db.WithContext(ctx).
 		Table(tableWithAlias(models.Document{}, "d")).
-		Select(
-			"d."+models.DocumentColumns.DocumentID+" AS document_id",
-			"d."+models.DocumentColumns.NodeID+" AS node_id",
-			"n."+models.NodeColumns.ReaderSlug+" AS reader_slug",
-			"d."+models.DocumentColumns.ThemeID+" AS theme_id",
-			"d."+models.DocumentColumns.Format+" AS format",
-			qualifiedColumn("n", models.NodeColumns.ImportedFileKind),
-			"d."+models.DocumentColumns.Visibility+" AS visibility",
-			"d."+models.DocumentColumns.Title+" AS title",
-			"d."+models.DocumentColumns.ContentMD+" AS content_md",
-			"d."+models.DocumentColumns.RenderStatus+" AS render_status",
-			"d."+models.DocumentColumns.RenderError+" AS render_error",
-			"d."+models.DocumentColumns.RenderedAt+" AS rendered_at_raw",
-			"d."+models.DocumentColumns.Version+" AS version",
-			"d."+models.DocumentColumns.SourceBlobID+" AS source_blob_id",
-			"d."+models.DocumentColumns.SourceFileName+" AS source_file_name",
-			"d."+models.DocumentColumns.SourceMimeType+" AS source_mime_type",
-			"d."+models.DocumentColumns.ContentVersion+" AS content_version",
-			"COALESCE(NULLIF(TRIM(u_creator."+models.UserColumns.Name+"), ''), '未知作者') AS author_nickname",
-			"d."+models.DocumentColumns.UpdatedAt+" AS updated_at_raw",
-			"n."+models.NodeColumns.SpaceID+" AS space_id",
-		).
+		Select(columns).
 		Joins("JOIN "+tableName(models.Node{})+" AS n ON n."+models.NodeColumns.NodeID+" = d."+models.DocumentColumns.NodeID).
 		Joins("LEFT JOIN "+tableName(models.User{})+" AS u_creator ON u_creator."+models.UserColumns.UserID+" = d."+models.DocumentColumns.CreatedByUserID).
 		Where("d."+models.DocumentColumns.DocumentID+" = ?", normalizedDocumentID).

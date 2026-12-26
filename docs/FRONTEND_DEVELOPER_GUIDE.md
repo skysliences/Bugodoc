@@ -402,6 +402,12 @@ ONLYOFFICE 相关字段约束：
 3. 图片浏览器运行时只扫描 `#plaindoc-preview-body` 下的 `img`、正文 inline `svg` 和 Mermaid 渲染后的 SVG，并通过 `data-reader-image-viewer-target='1'` 标记可点击媒体。
 4. 如果后续要替换这套图片浏览器，优先替换 `ReaderImageViewerShell.tsx` 与 `reader-image-viewer-runtime.js`，不要把行为散落回 `render-space-reader.tsx` 或 Markdown 渲染组件。
 
+### 8.3.4 大正文阅读
+
+正文达到 128 KiB 的标准 Markdown/GFM 或导入纯文本可使用轻量外壳。Worker 在 `#plaindoc-preview-body` 保留正文占位，Go 在发送响应前填入完整正文。大纲最多展示前 120 个标题，正文图片按需加载，屏幕上的长正文块按视口绘制。打印仍包含完整正文。
+
+大正文不把 Markdown 原文放进 `#plaindoc-reader-state`。点击导出时，阅读脚本通过现有导出权限接口获取同版本原文，再沿用本地资源链接改写与下载流程。公式、Mermaid 和自定义 Markdown 标记沿用原有渲染插件链，大正文的代码块省略语法着色并保留复制功能。
+
 ### 8.4 阅读页 DOM Hook 契约（不能随意改）
 
 `render-space-reader.tsx` 与 `render-space-reader.async-script.ts` 共同依赖：

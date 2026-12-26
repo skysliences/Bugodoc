@@ -11,6 +11,77 @@ describe("READER_ASYNC_ENHANCEMENT_SCRIPT", () => {
   });
 
   it.each([
+    { share: false, deferred: false, contentVersion: 1, path: "/api/reader/spaces/space-test/docs/doc-test/export-access" },
+    { share: false, deferred: true, contentVersion: undefined, path: "/api/reader/spaces/space-test/docs/doc-test/export-access?format=markdown" },
+    { share: true, deferred: true, contentVersion: 3, path: "/api/shares/space-test/notes/export-access?format=markdown&contentVersion=3" }
+  ])("exports Markdown through $path", async ({ share, deferred, contentVersion, path }) => {
+    const markdown = "# 测试文档\n\n![预览](/uploads/preview.png)\n\n最后一行\n";
+    const payload = {
+      deferredMarkdownSource: deferred,
+      space: { id: "space-test" },
+      document: { id: "doc-test", title: "测试文档", contentVersion, contentMd: deferred ? "" : markdown },
+      share: share ? { enabled: true, documentRouteKey: "notes" } : undefined,
+      requestOrigin: "https://docs.example"
+    };
+    document.body.innerHTML = `
+      <div><button type="button" data-reader-export-action="markdown">导出 Markdown</button></div>
+      <script id="plaindoc-reader-state" type="application/json">${JSON.stringify(payload)}</script>
+    `;
+    const fetchExport = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ code: 0, data: deferred ? { contentMd: markdown } : {} })
+    });
+    vi.stubGlobal("fetch", fetchExport);
+    const createObjectURL = vi.fn<(blob: Blob) => string>().mockReturnValue("blob:markdown-export");
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL = createObjectURL;
+      static revokeObjectURL = vi.fn();
+    });
+    const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    window.eval(READER_ASYNC_ENHANCEMENT_SCRIPT);
+    document.querySelector<HTMLButtonElement>("[data-reader-export-action]")?.click();
+    await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
+    expect(fetchExport).toHaveBeenCalledExactlyOnceWith(path, { method: "POST", credentials: "same-origin", cache: "no-store" });
+    expect(download.mock.contexts[0]).toHaveProperty("download", expect.stringMatching(/^测试文档-\d{8}-\d{4}\.md$/));
+    const blob = createObjectURL.mock.calls[0][0];
+    const exported = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = reject;
+      reader.readAsText(blob);
+    });
+    expect(exported).toBe(markdown.replace("/uploads/preview.png", "https://docs.example/uploads/preview.png"));
+  });
+
+  it("asks the user to reload when deferred Markdown is from a changed version", async () => {
+    document.body.innerHTML = `
+      <div><button type="button" data-reader-export-action="markdown">导出 Markdown</button></div>
+      <script id="plaindoc-reader-state" type="application/json">
+        {"deferredMarkdownSource":true,"space":{"id":"space-test"},"document":{"id":"doc-test","contentVersion":1}}
+      </script>
+    `;
+    const fetchExport = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => ({ code: 4010 })
+    });
+    vi.stubGlobal("fetch", fetchExport);
+    const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    window.eval(READER_ASYNC_ENHANCEMENT_SCRIPT);
+    const button = document.querySelector<HTMLButtonElement>("[data-reader-export-action]")!;
+    button.click();
+    await waitFor(() => expect(document.querySelector("[data-reader-export-status]")).toHaveTextContent("文档已更新，请刷新页面后重新导出。"));
+    expect(fetchExport).toHaveBeenCalledExactlyOnceWith(
+      "/api/reader/spaces/space-test/docs/doc-test/export-access?format=markdown&contentVersion=1",
+      { method: "POST", credentials: "same-origin", cache: "no-store" }
+    );
+    expect(button).toBeEnabled();
+    expect(download).not.toHaveBeenCalled();
+  });
+
+  it.each([
     { action: "created", status: "文件夹已创建", children: "" },
     { action: "imported", status: "文件夹已导入", children: "<ul><li>记录.csv</li></ul>" }
   ])("updates only the directory after a nested folder is $action and retries a failed refresh", async ({ action, status, children }) => {

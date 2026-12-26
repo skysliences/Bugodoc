@@ -1445,33 +1445,12 @@ export const READER_ASYNC_ENHANCEMENT_SCRIPT = `(() => {
     return output;
   };
 
-  const handleMarkdownExport = (actionButton) => {
-    if (!(actionButton instanceof HTMLButtonElement)) {
-      return;
-    }
-    actionButton.disabled = true;
-    actionButton.classList.add(EXPORT_ACTION_BUSY_CLASS);
-    try {
-      const payload = resolveReaderStatePayload();
-      if (!payload || typeof payload !== "object") {
-        throw new Error("页面状态读取失败，请刷新页面后重试。");
-      }
-      const documentData = payload.document && typeof payload.document === "object" ? payload.document : null;
-      if (!documentData) {
-        throw new Error("文档数据缺失，请刷新页面后重试。");
-      }
-      const markdownContent = typeof documentData.contentMd === "string" ? documentData.contentMd : "";
-      const baseURL = resolveExportBaseURL(payload);
-      const rewrittenMarkdown = rewriteMarkdownForExport(markdownContent, baseURL);
-      const documentTitle = typeof documentData.title === "string" ? documentData.title : "";
-      const exportFileName = buildMarkdownExportFileName(documentTitle);
-      triggerTextFileDownload(rewrittenMarkdown, exportFileName, "text/markdown;charset=utf-8");
-    } catch (error) {
-      console.error("[reader][export] markdown export failed", error);
-    } finally {
-      actionButton.disabled = false;
-      actionButton.classList.remove(EXPORT_ACTION_BUSY_CLASS);
-    }
+  const handleMarkdownExport = (payload, markdownContent) => {
+    const baseURL = resolveExportBaseURL(payload);
+    const rewrittenMarkdown = rewriteMarkdownForExport(markdownContent, baseURL);
+    const documentTitle = typeof payload.document.title === "string" ? payload.document.title : "";
+    const exportFileName = buildMarkdownExportFileName(documentTitle);
+    triggerTextFileDownload(rewrittenMarkdown, exportFileName, "text/markdown;charset=utf-8");
   };
 
   const handlePdfExport = (actionButton) => {
@@ -1517,6 +1496,16 @@ export const READER_ASYNC_ENHANCEMENT_SCRIPT = `(() => {
     const path = payload.share?.enabled
       ? "/api/shares/" + spaceID + "/" + encodeURIComponent(payload.share.documentRouteKey)
       : "/api/reader/spaces/" + spaceID + "/docs/" + encodeURIComponent(payload.document.id);
+    const fetchMarkdownSource = action === "markdown" && payload.deferredMarkdownSource === true;
+    let exportPath = path + "/export-access";
+    if (fetchMarkdownSource) {
+      const query = new URLSearchParams({ format: "markdown" });
+      const contentVersion = payload.document.contentVersion;
+      if (Number.isSafeInteger(contentVersion) && contentVersion > 0) {
+        query.set("contentVersion", String(contentVersion));
+      }
+      exportPath += "?" + query.toString();
+    }
     const showStatus = (message) => {
       const actions = actionButton.parentElement;
       if (!actions) return;
@@ -1530,22 +1519,36 @@ export const READER_ASYNC_ENHANCEMENT_SCRIPT = `(() => {
       status.textContent = message;
     };
     actionButton.disabled = true;
+    actionButton.classList.add(EXPORT_ACTION_BUSY_CLASS);
     try {
-      const result = await fetch(path + "/export-access", { method: "POST", credentials: "same-origin", cache: "no-store" });
+      const result = await fetch(exportPath, { method: "POST", credentials: "same-origin", cache: "no-store" });
       const response = await result.json();
       if (!actionButton.isConnected) return;
+      if (result.status === 409) {
+        showStatus("文档已更新，请刷新页面后重新导出。");
+        return;
+      }
       if (!result.ok || response?.code !== 0) {
         showStatus(result.status === 403 ? "你没有权限导出该文档。" : "暂时无法校验导出权限，请重试。");
         return;
       }
       actionButton.parentElement.querySelector("[data-reader-export-status]")?.remove();
-      if (action === "markdown") handleMarkdownExport(actionButton);
-      else handlePdfExport(actionButton);
+      if (action === "markdown") {
+        const markdownContent = fetchMarkdownSource ? response.data?.contentMd : payload.document.contentMd;
+        if (typeof markdownContent !== "string") {
+          showStatus("暂时无法读取文档正文，请重试。");
+          return;
+        }
+        handleMarkdownExport(payload, markdownContent);
+      } else {
+        handlePdfExport(actionButton);
+      }
     } catch (error) {
       showStatus("暂时无法校验导出权限，请重试。");
       console.error("[reader][export] check failed", error);
     } finally {
       actionButton.disabled = false;
+      actionButton.classList.remove(EXPORT_ACTION_BUSY_CLASS);
     }
   };
 
@@ -1991,7 +1994,10 @@ export const READER_ASYNC_ENHANCEMENT_SCRIPT = `(() => {
 
   const refreshOutlineRegistry = () => {
     outlineLinks = collectOutlineLinks();
-    outlineHeadings = collectOutlineHeadings();
+    const isLargeBody = document.querySelector("[data-reader-large-body='1']");
+    outlineHeadings = isLargeBody
+      ? (outlineLinks.length ? collectOutlineHeadings().slice(0, outlineLinks.length) : [])
+      : collectOutlineHeadings();
     scheduleOutlineActiveSync();
   };
 

@@ -401,6 +401,7 @@ type ReaderPageRepository interface {
 		ctx context.Context,
 		documentID string,
 	) (*ReaderPageDocumentRecord, error)
+	GetDocumentMetadataByDocumentID(ctx context.Context, documentID string) (*ReaderPageDocumentRecord, error)
 	SaveOfficePreview(ctx context.Context, documentID string, contentVersion int, sourceBlobID, renderedHTML string, renderedAt time.Time) (bool, error)
 	ListTreeNodesBySpaceID(
 		ctx context.Context,
@@ -1094,6 +1095,7 @@ type DocumentRepository interface {
 	Create(ctx context.Context, document *models.Document) error
 	GetByDocumentID(ctx context.Context, documentID string) (*models.Document, error)
 	GetAccessByDocumentID(ctx context.Context, documentID string) (*DocumentAccessInfo, error)
+	GetAccessMetadataByDocumentID(ctx context.Context, documentID string) (*DocumentAccessInfo, error)
 	ListForAdmin(ctx context.Context, params ListAdminDocumentsParams) ([]AdminDocumentListRecord, int64, error)
 	UpdateTheme(ctx context.Context, documentID string, themeID string) (*models.Document, error)
 	UpdateVisibility(ctx context.Context, documentID string, visibility models.Visibility) (*models.Document, error)

@@ -111,43 +111,55 @@ func (r *gormDocumentRepository) GetAccessByDocumentID(
 	ctx context.Context,
 	documentID string,
 ) (*DocumentAccessInfo, error) {
+	return r.getAccessByDocumentID(ctx, documentID, true)
+}
+
+func (r *gormDocumentRepository) GetAccessMetadataByDocumentID(ctx context.Context, documentID string) (*DocumentAccessInfo, error) {
+	return r.getAccessByDocumentID(ctx, documentID, false)
+}
+
+func (r *gormDocumentRepository) getAccessByDocumentID(ctx context.Context, documentID string, includeContent bool) (*DocumentAccessInfo, error) {
 	if r == nil || r.db == nil {
 		return nil, fmt.Errorf("document repository db is nil")
+	}
+
+	columns := []string{
+		"d." + models.DocumentColumns.ID + " AS id",
+		"d." + models.DocumentColumns.DocumentID + " AS document_id",
+		"d." + models.DocumentColumns.NodeID + " AS node_id",
+		"d." + models.DocumentColumns.ThemeID + " AS theme_id",
+		"d." + models.DocumentColumns.Format + " AS format",
+		qualifiedColumn("n", models.NodeColumns.ImportedFileKind),
+		"d." + models.DocumentColumns.Visibility + " AS document_vis",
+		"d." + models.DocumentColumns.Status + " AS document_status",
+		"d." + models.DocumentColumns.BannedReason + " AS document_ban_reason",
+		"d." + models.DocumentColumns.BannedAt + " AS document_banned_at",
+		"d." + models.DocumentColumns.DeletedAt + " AS document_deleted_at",
+		"d." + models.DocumentColumns.Title + " AS title",
+		"d." + models.DocumentColumns.Version + " AS version",
+		"d." + models.DocumentColumns.SourceBlobID + " AS source_blob_id",
+		"d." + models.DocumentColumns.SourceFileName + " AS source_file_name",
+		"d." + models.DocumentColumns.SourceMimeType + " AS source_mime_type",
+		"d." + models.DocumentColumns.ContentVersion + " AS content_version",
+		"d." + models.DocumentColumns.CreatedByUserID + " AS created_by_user_id",
+		"d." + models.DocumentColumns.UpdatedByUserID + " AS updated_by_user_id",
+		"s." + models.SpaceColumns.SpaceID + " AS space_id",
+		"s." + models.SpaceColumns.Name + " AS space_name",
+		"s." + models.SpaceColumns.Visibility + " AS space_vis",
+		"s." + models.SpaceColumns.Status + " AS space_status",
+		"s." + models.SpaceColumns.BannedReason + " AS space_ban_reason",
+		"s." + models.SpaceColumns.BannedAt + " AS space_banned_at",
+		"s." + models.SpaceColumns.DeletedAt + " AS space_deleted_at",
+		"s." + models.SpaceColumns.OwnerUserID + " AS space_owner_user",
+	}
+	if includeContent {
+		columns = append(columns, qualifiedColumn("d", models.DocumentColumns.ContentMD))
 	}
 
 	var row documentAccessRow
 	if err := r.db.WithContext(ctx).
 		Table(tableWithAlias(models.Document{}, "d")).
-		Select(
-			"d."+models.DocumentColumns.ID+" AS id",
-			"d."+models.DocumentColumns.DocumentID+" AS document_id",
-			"d."+models.DocumentColumns.NodeID+" AS node_id",
-			"d."+models.DocumentColumns.ThemeID+" AS theme_id",
-			"d."+models.DocumentColumns.Format+" AS format",
-			qualifiedColumn("n", models.NodeColumns.ImportedFileKind),
-			"d."+models.DocumentColumns.Visibility+" AS document_vis",
-			"d."+models.DocumentColumns.Status+" AS document_status",
-			"d."+models.DocumentColumns.BannedReason+" AS document_ban_reason",
-			"d."+models.DocumentColumns.BannedAt+" AS document_banned_at",
-			"d."+models.DocumentColumns.DeletedAt+" AS document_deleted_at",
-			"d."+models.DocumentColumns.Title+" AS title",
-			"d."+models.DocumentColumns.ContentMD+" AS content_md",
-			"d."+models.DocumentColumns.Version+" AS version",
-			"d."+models.DocumentColumns.SourceBlobID+" AS source_blob_id",
-			"d."+models.DocumentColumns.SourceFileName+" AS source_file_name",
-			"d."+models.DocumentColumns.SourceMimeType+" AS source_mime_type",
-			"d."+models.DocumentColumns.ContentVersion+" AS content_version",
-			"d."+models.DocumentColumns.CreatedByUserID+" AS created_by_user_id",
-			"d."+models.DocumentColumns.UpdatedByUserID+" AS updated_by_user_id",
-			"s."+models.SpaceColumns.SpaceID+" AS space_id",
-			"s."+models.SpaceColumns.Name+" AS space_name",
-			"s."+models.SpaceColumns.Visibility+" AS space_vis",
-			"s."+models.SpaceColumns.Status+" AS space_status",
-			"s."+models.SpaceColumns.BannedReason+" AS space_ban_reason",
-			"s."+models.SpaceColumns.BannedAt+" AS space_banned_at",
-			"s."+models.SpaceColumns.DeletedAt+" AS space_deleted_at",
-			"s."+models.SpaceColumns.OwnerUserID+" AS space_owner_user",
-		).
+		Select(columns).
 		Joins("JOIN "+tableName(models.Node{})+" AS n ON n."+models.NodeColumns.NodeID+" = d."+models.DocumentColumns.NodeID).
 		Joins("JOIN "+tableName(models.Space{})+" AS s ON s."+models.SpaceColumns.SpaceID+" = n."+models.NodeColumns.SpaceID).
 		Where("d."+models.DocumentColumns.DocumentID+" = ?", documentID).
